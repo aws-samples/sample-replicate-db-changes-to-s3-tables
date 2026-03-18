@@ -6,7 +6,7 @@ import { CONFIG } from './config';
 
 interface Props extends cdk.StackProps {
   roleArn: string;
-  mskClusterArn: string;
+  kinesisStreamArn: string;
   lambdaArn: string;
 }
 
@@ -15,22 +15,18 @@ export class FirehoseStack extends cdk.Stack {
     super(scope, id, props);
 
     const logGroup = new logs.LogGroup(this, 'LogGroup', {
-      logGroupName: '/aws/kinesisfirehose/msk-to-s3tables',
+      logGroupName: '/aws/kinesisfirehose/kinesis-to-s3tables',
       retention: logs.RetentionDays.ONE_WEEK,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
     const logStream = new logs.LogStream(this, 'LogStream', { logGroup, logStreamName: 'IcebergDelivery' });
 
     new firehose.CfnDeliveryStream(this, 'Firehose', {
-      deliveryStreamName: 'msk-to-s3tables-firehose',
-      deliveryStreamType: 'MSKAsSource',
-      mskSourceConfiguration: {
-        mskClusterArn: props.mskClusterArn,
-        topicName: 'aurora.cdc.all-tables',
-        authenticationConfiguration: {
-          roleArn: props.roleArn,
-          connectivity: 'PRIVATE',
-        },
+      deliveryStreamName: 'kinesis-to-s3tables-firehose',
+      deliveryStreamType: 'KinesisStreamAsSource',
+      kinesisStreamSourceConfiguration: {
+        kinesisStreamArn: props.kinesisStreamArn,
+        roleArn: props.roleArn,
       },
       icebergDestinationConfiguration: {
         roleArn: props.roleArn,

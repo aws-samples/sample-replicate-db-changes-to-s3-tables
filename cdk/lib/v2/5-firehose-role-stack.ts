@@ -4,7 +4,7 @@ import { Construct } from 'constructs';
 import { CONFIG } from './config';
 
 interface Props extends cdk.StackProps {
-  mskClusterArn: string;
+  kinesisStreamArn: string;
   lambdaArn: string;
 }
 
@@ -14,29 +14,18 @@ export class FirehoseRoleStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: Props) {
     super(scope, id, props);
 
-    const mskClusterId = cdk.Fn.select(1, cdk.Fn.split('cluster/', props.mskClusterArn));
-
     const role = new iam.Role(this, 'Role', {
-      roleName: 'firehose-msk-s3tables-role',
+      roleName: 'firehose-kinesis-s3tables-role',
       assumedBy: new iam.ServicePrincipal('firehose.amazonaws.com'),
     });
 
+    // Kinesis source permissions
     role.addToPolicy(new iam.PolicyStatement({
-      actions: ['kafka:GetBootstrapBrokers', 'kafka:DescribeCluster', 'kafka:DescribeClusterV2', 'kafka:CreateVpcConnection'],
-      resources: [props.mskClusterArn],
-    }));
-    role.addToPolicy(new iam.PolicyStatement({
-      actions: [
-        'kafka-cluster:Connect', 'kafka-cluster:DescribeCluster', 'kafka-cluster:DescribeTopic',
-        'kafka-cluster:DescribeTopicDynamicConfiguration', 'kafka-cluster:ReadData', 'kafka-cluster:DescribeGroup',
-      ],
-      resources: [
-        props.mskClusterArn,
-        `arn:aws:kafka:${CONFIG.region}:${CONFIG.account}:topic/${mskClusterId}/*`,
-        `arn:aws:kafka:${CONFIG.region}:${CONFIG.account}:group/${mskClusterId}/*`,
-      ],
+      actions: ['kinesis:DescribeStream', 'kinesis:GetShardIterator', 'kinesis:GetRecords', 'kinesis:ListShards'],
+      resources: [props.kinesisStreamArn],
     }));
 
+    // S3 Tables permissions
     const s3TablesBase = `arn:aws:s3tables:${CONFIG.region}:${CONFIG.account}:bucket/${CONFIG.s3TablesBucketName}`;
     role.addToPolicy(new iam.PolicyStatement({
       actions: [
@@ -47,20 +36,23 @@ export class FirehoseRoleStack extends cdk.Stack {
       resources: [s3TablesBase, `${s3TablesBase}/*`],
     }));
 
+    // Glue, Lake Formation, S3, VPC
     role.addToPolicy(new iam.PolicyStatement({
       actions: [
         'glue:GetDatabase', 'glue:GetTable', 'glue:GetTableVersion', 'glue:GetTableVersions', 'glue:UpdateTable',
         'lakeformation:GetDataAccess',
         's3:GetObject', 's3:PutObject', 's3:DeleteObject', 's3:ListBucket', 's3:GetBucketLocation',
-        'ec2:CreateNetworkInterface', 'ec2:DeleteNetworkInterface', 'ec2:DescribeNetworkInterfaces',
-        'ec2:DescribeSecurityGroups', 'ec2:DescribeSubnets', 'ec2:DescribeVpcs',
       ],
       resources: ['*'],
     }));
+
+    // Lambda transform
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['lambda:InvokeFunction', 'lambda:GetFunctionConfiguration'],
       resources: [props.lambdaArn],
     }));
+
+    // CloudWatch Logs
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'],
       resources: [`arn:aws:logs:${CONFIG.region}:${CONFIG.account}:log-group:/aws/kinesisfirehose/*`],

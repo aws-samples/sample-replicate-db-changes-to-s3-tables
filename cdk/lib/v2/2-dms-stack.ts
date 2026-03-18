@@ -1,0 +1,130 @@
+import * as cdk from 'aws-cdk-lib';
+import * as dms from 'aws-cdk-lib/aws-dms';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import { Construct } from 'constructs';
+import { CONFIG } from './config';
+
+interface Props extends cdk.StackProps {
+  kinesisStreamArn: string;
+}
+
+export class DmsStack extends cdk.Stack {
+  constructor(scope: Construct, id: string, props: Props) {
+    super(scope, id, props);
+
+    const vpc = ec2.Vpc.fromLookup(this, 'Vpc', { vpcId: CONFIG.vpcId });
+
+    // --- DMS security group (shared by all replication instances) ---
+    const dmsSg = new ec2.SecurityGroup(this, 'DmsSg', {
+      vpc,
+      description: 'Security group for DMS replication instances',
+      allowAllOutbound: true,
+    });
+
+    // Allow DMS to reach each Aurora cluster
+    for (const src of CONFIG.auroraSources) {
+      const auroraSg = ec2.SecurityGroup.fromSecurityGroupId(this, `AuroraSg-${src.name}`, src.securityGroupId);
+      auroraSg.addIngressRule(dmsSg, ec2.Port.tcp(src.port), `Allow DMS to access ${src.name}`);
+    }
+
+    // --- Kinesis target role ---
+    const kinesisTargetRole = new iam.Role(this, 'DmsKinesisRole', {
+      roleName: 'dms-kinesis-target-role',
+      assumedBy: new iam.ServicePrincipal('dms.amazonaws.com'),
+    });
+    kinesisTargetRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['kinesis:DescribeStream', 'kinesis:PutRecord', 'kinesis:PutRecords'],
+      resources: [props.kinesisStreamArn],
+    }));
+
+    // --- Shared subnet group ---
+    const subnetGroup = new dms.CfnReplicationSubnetGroup(this, 'SubnetGroup', {
+      replicationSubnetGroupIdentifier: 'aurora-cdc-dms-subnet-group',
+      replicationSubnetGroupDescription: 'Subnets for DMS replication instances',
+      subnetIds: CONFIG.subnetIds,
+    });
+
+    // --- Shared Kinesis target endpoint ---
+    const targetEndpoint = new dms.CfnEndpoint(this, 'KinesisTarget', {
+      endpointIdentifier: 'kinesis-target',
+      endpointType: 'target',
+      engineName: 'kinesis',
+      kinesisSettings: {
+        streamArn: props.kinesisStreamArn,
+        serviceAccessRoleArn: kinesisTargetRole.roleArn,
+        messageFormat: 'JSON_UNFORMATTED',
+        includeTransactionDetails: false,
+        includeControlDetails: false,
+        includeNullAndEmpty: true,
+        includeTableAlterOperations: false,
+      },
+    });
+
+    // --- Per-source: replication instance, source endpoint, task ---
+    for (const src of CONFIG.auroraSources) {
+      const suffix = src.name;
+
+      const replInstance = new dms.CfnReplicationInstance(this, `ReplInstance-${suffix}`, {
+        replicationInstanceIdentifier: `aurora-cdc-${suffix}`,
+        replicationInstanceClass: CONFIG.dmsInstanceClass,
+        replicationSubnetGroupIdentifier: subnetGroup.replicationSubnetGroupIdentifier,
+        vpcSecurityGroupIds: [dmsSg.securityGroupId],
+        publiclyAccessible: false,
+        multiAz: false,
+        allocatedStorage: 50,
+        engineVersion: '3.5.3',
+      });
+      replInstance.addDependency(subnetGroup);
+
+      const sourceEndpoint = new dms.CfnEndpoint(this, `Source-${suffix}`, {
+        endpointIdentifier: `aurora-source-${suffix}`,
+        endpointType: 'source',
+        engineName: 'aurora-postgresql',
+        serverName: src.endpoint,
+        port: src.port,
+        databaseName: src.dbName,
+        username: src.user,
+        extraConnectionAttributes: `secretsManagerSecretId=${src.secretArn};secretsManagerAccessRoleArn=`,
+      });
+
+      // Build selection rules from the source's table list
+      const tables = src.tables.split(',').map(t => t.trim());
+      const tableMappings = JSON.stringify({
+        rules: tables.map((t, i) => {
+          const [schema, table] = t.split('.');
+          return {
+            'rule-type': 'selection',
+            'rule-id': `${i + 1}`,
+            'rule-name': `select-${table}`,
+            'rule-action': 'include',
+            'object-locator': { 'schema-name': schema, 'table-name': table },
+          };
+        }),
+      });
+
+      const task = new dms.CfnReplicationTask(this, `Task-${suffix}`, {
+        replicationTaskIdentifier: `cdc-${suffix}-to-kinesis`,
+        migrationType: 'full-load-and-cdc',
+        replicationInstanceArn: replInstance.ref,
+        sourceEndpointArn: sourceEndpoint.ref,
+        targetEndpointArn: targetEndpoint.ref,
+        tableMappings,
+        replicationTaskSettings: JSON.stringify({
+          TargetMetadata: { SupportLobs: false },
+          Logging: {
+            EnableLogging: true,
+            LogComponents: [
+              { Id: 'TRANSFORMATION', Severity: 'LOGGER_SEVERITY_DEFAULT' },
+              { Id: 'SOURCE_UNLOAD', Severity: 'LOGGER_SEVERITY_DEFAULT' },
+              { Id: 'TARGET_LOAD', Severity: 'LOGGER_SEVERITY_DEFAULT' },
+              { Id: 'SOURCE_CAPTURE', Severity: 'LOGGER_SEVERITY_DEFAULT' },
+              { Id: 'TARGET_APPLY', Severity: 'LOGGER_SEVERITY_DEFAULT' },
+            ],
+          },
+        }),
+      });
+      task.addDependency(replInstance);
+    }
+  }
+}

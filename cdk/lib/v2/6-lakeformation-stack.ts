@@ -5,7 +5,6 @@ import { CONFIG } from './config';
 
 interface Props extends cdk.StackProps {
   firehoseRoleArn: string;
-  mskClusterArn: string;
 }
 
 export class LakeFormationStack extends cdk.Stack {
@@ -56,27 +55,6 @@ export class LakeFormationStack extends cdk.Stack {
           Resource: { Table: { CatalogId: catalogId, DatabaseName: CONFIG.s3TablesNamespace, TableWildcard: {} } },
           Permissions: ['ALL'],
         },
-      },
-      policy: cr.AwsCustomResourcePolicy.fromSdkCalls({ resources: cr.AwsCustomResourcePolicy.ANY_RESOURCE }),
-    });
-
-    new cr.AwsCustomResource(this, 'MskClusterPolicy', {
-      onCreate: {
-        service: 'Kafka',
-        action: 'putClusterPolicy',
-        parameters: {
-          ClusterArn: props.mskClusterArn,
-          Policy: JSON.stringify({
-            Version: '2012-10-17',
-            Statement: [{
-              Effect: 'Allow',
-              Principal: { Service: 'firehose.amazonaws.com' },
-              Action: ['kafka:CreateVpcConnection', 'kafka:GetBootstrapBrokers', 'kafka:DescribeClusterV2'],
-              Resource: props.mskClusterArn,
-            }],
-          }),
-        },
-        physicalResourceId: cr.PhysicalResourceId.of('msk-cluster-policy'),
       },
       policy: cr.AwsCustomResourcePolicy.fromSdkCalls({ resources: cr.AwsCustomResourcePolicy.ANY_RESOURCE }),
     });
