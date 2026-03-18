@@ -1,22 +1,46 @@
 ## Walkthrough
 
-The following steps walk you through building the CDC pipeline end to end. The solution uses AWS CDK to deploy the infrastructure, with two manual prerequisites (Aurora database setup and Debezium plugin registration) that must be completed before the CDK deployment.
+The following steps walk you through building the CDC pipeline end to end. The solution uses **AWS CDK** to deploy the core pipeline infrastructure (Kinesis, DMS, S3 Tables, Lambda, Firehose). A few resources must be set up manually before and after the CDK deployment.
+
+### What CDK deploys
+
+| Resource | CDK Stack |
+|----------|-----------|
+| Kinesis Data Stream | `CdcKinesisStream` |
+| DMS replication instances, source/target endpoints, replication tasks, IAM roles, security groups, VPC endpoint ingress rules | `CdcDms` |
+| S3 table bucket, namespace, 4 Iceberg tables | `CdcS3Tables` |
+| Lambda transform function | `CdcLambdaTransform` |
+| Firehose IAM role | `CdcFirehoseRole` |
+| Firehose delivery stream, backup S3 bucket with access logging | `CdcFirehose` |
+
+### What you set up manually
+
+| Resource | When | Why not CDK? |
+|----------|------|-------------|
+| Aurora cluster parameter group (`rds.logical_replication = 1`) | Before CDK | Cluster-level config, typically pre-existing |
+| Aurora databases and tables | Before CDK | Application schema, run via RDS Query Editor v2 |
+| `dms-vpc-role` IAM role | Before CDK | Account-level DMS prerequisite, created once |
+| VPC endpoints (Kinesis, Secrets Manager) | Before CDK | Shared VPC resources, typically pre-existing |
+| Secrets Manager secrets | Before CDK | Contains passwords, should not be in CDK templates |
+| Lake Formation grants | After CDK | Limited CloudFormation support for S3 Tables catalog |
+| DMS task start | After CDK | Tasks created in `ready` state for connection testing first |
 
 ### Prerequisites
 
 Before you begin, ensure you have the following:
 
-- An AWS account with permissions to create Amazon MSK, Amazon Data Firehose, AWS Lambda, Amazon S3 Tables, AWS Lake Formation, and IAM resources.
+- An AWS account with permissions to create AWS DMS, Amazon Kinesis, Amazon Data Firehose, AWS Lambda, Amazon S3 Tables, AWS Lake Formation, and IAM resources.
 - An existing VPC with at least two subnets in different Availability Zones.
-- An Aurora PostgreSQL cluster in the same VPC.
-- Aurora database credentials stored in AWS Secrets Manager. Note the secret ARN — you need it for the CDK configuration.
+- One or more Aurora PostgreSQL clusters in the same VPC with logical replication enabled.
+- VPC endpoints for Kinesis Data Streams and Secrets Manager in the same VPC.
+- The `dms-vpc-role` IAM role (DMS service-linked role for VPC access).
 - AWS CDK v2 installed (`npm install -g aws-cdk`).
 - Node.js 18+ and npm.
 - AWS CLI v2 installed and configured with appropriate credentials.
 
 ### Step 1: Enable CDC in Aurora PostgreSQL
 
-PostgreSQL supports change data capture (CDC) through its logical replication framework, which allows database changes to be streamed from the write-ahead log (WAL). Debezium uses this mechanism to continuously read row-level changes and publish them to Kafka topics.
+PostgreSQL supports change data capture (CDC) through its logical replication framework, which allows database changes to be streamed from the write-ahead log (WAL). AWS DMS uses this mechanism to continuously read row-level changes and publish them to a Kinesis Data Stream.
 
 To enable logical replication in Amazon Aurora PostgreSQL, configure a custom DB cluster parameter group:
 
@@ -28,342 +52,306 @@ To enable logical replication in Amazon Aurora PostgreSQL, configure a custom DB
 
 2. Apply the parameter group to your Aurora cluster and reboot the cluster for the change to take effect. For more information, see [Logical replication for Aurora PostgreSQL](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Replication.Logical.html).
 
-3. Connect to your Aurora PostgreSQL cluster using your preferred SQL client and create the source tables:
+3. Connect to your Aurora PostgreSQL cluster using the **RDS Query Editor v2** (AWS Console → RDS → Query Editor v2). First, connect to the `postgres` database and create the application databases:
 
 ```sql
-CREATE TABLE public.orders (
-    order_id SERIAL PRIMARY KEY,
-    customer_id INTEGER,
-    order_date VARCHAR(50),
-    total_amount DECIMAL(12,2),
-    status VARCHAR(50),
-    created_at TIMESTAMP DEFAULT NOW(),
+CREATE DATABASE clinical_db;
+CREATE DATABASE manufacturing_db;
+```
+
+4. Connect to `clinical_db` and create the clinical tables:
+
+```sql
+CREATE TABLE IF NOT EXISTS public.clinical_trials (
+    trial_id VARCHAR(50) PRIMARY KEY, trial_name VARCHAR(255), drug_product_id VARCHAR(50),
+    phase VARCHAR(20), status VARCHAR(50), therapeutic_area VARCHAR(100),
+    principal_investigator VARCHAR(255), site_count INTEGER, target_enrollment INTEGER,
+    start_date VARCHAR(50), estimated_end_date VARCHAR(50), updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.trial_subjects (
+    subject_id VARCHAR(50) PRIMARY KEY, trial_id VARCHAR(50), enrollment_date VARCHAR(50),
+    status VARCHAR(50), cohort VARCHAR(50), site_id VARCHAR(50),
+    adverse_event_count INTEGER DEFAULT 0, last_visit_date VARCHAR(50), updated_at TIMESTAMP DEFAULT NOW()
+);
+
+ALTER TABLE public.clinical_trials REPLICA IDENTITY FULL;
+ALTER TABLE public.trial_subjects REPLICA IDENTITY FULL;
+```
+
+5. Connect to `manufacturing_db` and create the manufacturing tables:
+
+```sql
+CREATE TABLE IF NOT EXISTS public.drug_products (
+    product_id VARCHAR(50) PRIMARY KEY, product_name VARCHAR(255), product_line VARCHAR(100),
+    category VARCHAR(50), therapeutic_area VARCHAR(100), formulation VARCHAR(50),
+    regulatory_status VARCHAR(50), updated_at TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.manufacturing_batches (
+    batch_id VARCHAR(50) PRIMARY KEY, product_id VARCHAR(50), facility VARCHAR(255),
+    batch_size INTEGER, status VARCHAR(50), yield_pct DECIMAL(5,2),
+    manufacture_date VARCHAR(50), expiry_date VARCHAR(50), available_units INTEGER,
     updated_at TIMESTAMP DEFAULT NOW()
 );
 
-CREATE TABLE public.products (
-    product_id SERIAL PRIMARY KEY,
-    product_name VARCHAR(255),
-    category VARCHAR(100),
-    price DECIMAL(10,2),
-    stock_quantity INTEGER,
-    created_at TIMESTAMP DEFAULT NOW(),
-    updated_at TIMESTAMP DEFAULT NOW()
-);
+ALTER TABLE public.drug_products REPLICA IDENTITY FULL;
+ALTER TABLE public.manufacturing_batches REPLICA IDENTITY FULL;
 ```
 
-4. Create a logical replication slot and a publication. The replication slot ensures that PostgreSQL retains WAL segments until Debezium has consumed them, preventing data loss. The publication defines which tables are included in the change stream.
+> **Important:** `REPLICA IDENTITY FULL` is required for DMS to capture the complete before-image on updates and deletes. Without it, DMS cannot identify which row to update or delete in the target.
 
-```sql
-SELECT pg_create_logical_replication_slot('debezium_slot', 'pgoutput');
-CREATE PUBLICATION dbz_publication FOR TABLE public.orders, public.products;
-```
+### Step 2: Configure DMS prerequisites
 
-The `pgoutput` plugin is PostgreSQL's native logical decoding output plugin, which is available on Aurora PostgreSQL without any additional extensions.
+**IAM role for VPC management**
 
-5. Verify that both the replication slot and publication were created successfully:
-
-```sql
-SELECT * FROM pg_replication_slots WHERE slot_name = 'debezium_slot';
-SELECT * FROM pg_publication WHERE pubname = 'dbz_publication';
-```
-
-You should see one row returned for each query, confirming the slot and publication are active.
-
-> **Important:** The replication slot retains WAL segments until consumed. If the Debezium connector is stopped for an extended period, WAL segments accumulate and can cause storage issues on the Aurora cluster. Monitor the `ReplicationSlotDiskUsage` CloudWatch metric for your Aurora cluster.
-
-### Step 2: Build and register the Debezium plugin
-
-MSK Connect runs connectors using custom plugins that you upload to Amazon S3. In this step, you download the Debezium PostgreSQL connector, package it as a ZIP file, upload it to S3, and register it with MSK Connect.
-
-First, download and package the Debezium connector:
+AWS DMS requires an IAM role named `dms-vpc-role` to manage network interfaces in your VPC. If you have previously used DMS in your account, this role already exists. Otherwise, create it using the IAM console or CLI. For more information, see [Creating the dms-vpc-role for database migration](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_DMS_migration-IAM.dms-vpc-role.html).
 
 ```bash
-# Download Debezium PostgreSQL connector
-DEBEZIUM_VERSION=2.7.3.Final
-curl -LO "https://repo1.maven.org/maven2/io/debezium/debezium-connector-postgres/${DEBEZIUM_VERSION}/debezium-connector-postgres-${DEBEZIUM_VERSION}-plugin.tar.gz"
+aws iam create-role --role-name dms-vpc-role \
+  --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"dms.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 
-# Extract and package as ZIP for MSK Connect
-mkdir -p debezium-plugin
-tar -xzf debezium-connector-postgres-${DEBEZIUM_VERSION}-plugin.tar.gz -C debezium-plugin/
-cd debezium-plugin && zip -r ../debezium-postgres-connector.zip . && cd ..
+aws iam attach-role-policy --role-name dms-vpc-role \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AmazonDMSVPCManagementRole
 ```
 
-Upload the ZIP file to an S3 bucket. This bucket must be in the same Region as your MSK cluster:
+**VPC endpoints for Kinesis and Secrets Manager**
+
+Starting with AWS DMS version 3.4.7, replication instances in private subnets require VPC endpoints to communicate with AWS services. Without VPC endpoints, DMS cannot reach Kinesis Data Streams (to publish CDC events) or Secrets Manager (to retrieve database credentials) from a private subnet. VPC endpoints ensure all traffic remains within the VPC without traversing the public internet, providing consistent bandwidth and improved security. For more information, see [VPC endpoint considerations for AWS DMS](https://aws.amazon.com/blogs/database/vpc-endpoint-considerations-for-upgrading-or-creating-aws-dms-version-3-4-7-or-higher/).
+
+Create the VPC endpoints if they don't exist:
 
 ```bash
-aws s3 cp debezium-postgres-connector.zip s3://<your-plugin-bucket>/plugins/
+# Kinesis Data Streams VPC endpoint
+aws ec2 create-vpc-endpoint \
+  --vpc-id <your-vpc-id> \
+  --service-name com.amazonaws.<region>.kinesis-streams \
+  --vpc-endpoint-type Interface \
+  --subnet-ids <subnet-1> <subnet-2> \
+  --security-group-ids <kinesis-vpce-sg-id>
+
+# Secrets Manager VPC endpoint
+aws ec2 create-vpc-endpoint \
+  --vpc-id <your-vpc-id> \
+  --service-name com.amazonaws.<region>.secretsmanager \
+  --vpc-endpoint-type Interface \
+  --subnet-ids <subnet-1> <subnet-2> \
+  --security-group-ids <secretsmanager-vpce-sg-id>
 ```
 
-Register the uploaded ZIP as an MSK Connect custom plugin:
+Note the security group IDs of each VPC endpoint — you need them in `config.ts`. The CDK stack automatically adds ingress rules allowing the DMS security group to reach these endpoints on port 443.
+
+### Step 3: Store database credentials in Secrets Manager
+
+AWS DMS provides [integration with AWS Secrets Manager](https://aws.amazon.com/blogs/database/configure-an-aws-dms-endpoint-to-access-cross-account-secrets-from-aws-secrets-manager/) for storing database credentials. This integration allows you to store, rotate, and retrieve credentials used in DMS endpoints without embedding plaintext passwords in infrastructure templates. The CDK stack configures each DMS source endpoint with `PostgreSqlSettings.secretsManagerSecretId`, and creates a dedicated IAM role with the regional DMS service principal (`dms.<region>.amazonaws.com`) scoped to only the required secrets.
+
+Create a Secrets Manager secret for each Aurora source database:
 
 ```bash
-aws kafkaconnect create-custom-plugin \
-  --custom-plugin-name debezium-postgres-connector \
-  --content-type ZIP \
-  --location "s3Location={bucketArn=arn:aws:s3:::<your-plugin-bucket>,fileKey=plugins/debezium-postgres-connector.zip}"
+aws secretsmanager create-secret \
+  --name aurora-cdc-clinical-db-credentials \
+  --secret-string '{"username":"dbadmin","password":"<password>","host":"<clinical-cluster-endpoint>","port":5432,"dbname":"clinical_db"}'
+
+aws secretsmanager create-secret \
+  --name aurora-cdc-manufacturing-db-credentials \
+  --secret-string '{"username":"dbadmin","password":"<password>","host":"<manufacturing-cluster-endpoint>","port":5432,"dbname":"manufacturing_db"}'
 ```
 
-The command returns a `customPluginArn`. Note this value — you need it for the CDK configuration.
+Note the secret ARNs — you need them in `config.ts`.
 
-Next, create a worker configuration. The worker configuration tells MSK Connect how to serialize Kafka messages. We configure JSON output without schemas, which produces clean JSON records that the Lambda transform function can parse:
+### Step 4: Configure CDK
 
-```bash
-aws kafkaconnect create-worker-configuration \
-  --name debezium-worker-config \
-  --properties-file-content "$(echo -n 'key.converter=org.apache.kafka.connect.json.JsonConverter
-value.converter=org.apache.kafka.connect.json.JsonConverter
-key.converter.schemas.enable=false
-value.converter.schemas.enable=false' | base64)"
-```
-
-The command returns a `workerConfigurationArn`. Note this value as well.
-
-> **Note:** The custom plugin and worker configuration are created via the CLI because the Debezium connector JARs must be downloaded from the Debezium project and packaged manually. The remaining infrastructure is deployed using CDK in the following steps.
-
-### Step 3: Configure CDK
-
-Clone the sample repository and install dependencies:
+Clone the repository and install dependencies:
 
 ```bash
-git clone https://github.com/aws-samples/amazon-aurora-cdc-to-s3-tables.git
-cd amazon-aurora-cdc-to-s3-tables/cdk
+git clone <repository-url>
+cd cdk
 npm install
 ```
 
-Open `cdk/lib/v2/config.ts` and update the configuration values to match your environment. The configuration file is organized into sections for networking, Aurora, MSK, Debezium, S3 Tables, and Firehose:
+Open `cdk/lib/v2/config.ts` and update the configuration values to match your environment:
 
 ```typescript
 export const CONFIG = {
   account: '<your-account-id>',
   region: '<your-region>',
 
-  // VPC — must match your Aurora cluster's VPC
   vpcId: '<your-vpc-id>',
   subnetIds: ['<subnet-1>', '<subnet-2>'],
-  auroraSecurityGroupId: '<aurora-security-group-id>',
+  kinesisVpceSecurityGroupId: '<kinesis-vpce-sg-id>',
+  secretsManagerVpceSecurityGroupId: '<secretsmanager-vpce-sg-id>',
 
-  // Aurora connection details
-  auroraEndpoint: '<aurora-cluster-endpoint>',
-  auroraPort: '5432',
-  auroraDbName: '<database-name>',
-  auroraUser: '<db-user>',
-  auroraSecretArn: '<secrets-manager-arn>',
+  auroraSources: [
+    {
+      name: 'clinical',
+      endpoint: '<clinical-cluster-endpoint>',
+      port: 5432,
+      dbName: 'clinical_db',
+      user: 'dbadmin',
+      secretArn: '<clinical-secret-arn>',
+      securityGroupId: '<clinical-aurora-sg-id>',
+      tables: 'public.clinical_trials,public.trial_subjects',
+    },
+    {
+      name: 'manufacturing',
+      endpoint: '<manufacturing-cluster-endpoint>',
+      port: 5432,
+      dbName: 'manufacturing_db',
+      user: 'dbadmin',
+      secretArn: '<manufacturing-secret-arn>',
+      securityGroupId: '<manufacturing-aurora-sg-id>',
+      tables: 'public.drug_products,public.manufacturing_batches',
+    },
+  ],
 
-  // Debezium — use the ARNs from Step 2
-  debeziumPluginArn: '<customPluginArn-from-step-2>',
-  debeziumWorkerConfigArn: '<workerConfigurationArn-from-step-2>',
-  debeziumPluginBucket: '<your-plugin-bucket-name>',
-  debeziumTopicPrefix: 'aurora.cdc',
-  debeziumTables: 'public.orders,public.products',
-
-  // S3 Tables — the table bucket name must be globally unique
   s3TablesBucketName: '<your-table-bucket-name>',
-  s3TablesNamespace: 'aurora_cdc',
-  tables: ['orders', 'products'],
-  tableKeys: { orders: 'order_id', products: 'product_id' },
-
-  // Firehose — general purpose S3 bucket for failed record backup
-  firehoseBackupBucket: '<your-backup-bucket-name>',
-  ...
+  s3TablesNamespace: 'pharma_lakehouse',
+  // ... remaining config
 };
 ```
 
 Key configuration notes:
 
-- **`auroraSecurityGroupId`** — The security group attached to your Aurora cluster. The CDK creates an MSK security group with ingress rules allowing traffic from this Aurora security group, and a reverse rule allowing MSK Connect workers to reach Aurora on port 5432 for CDC reads.
-- **`debeziumTopicPrefix`** — Determines the Kafka topic naming pattern. Debezium creates topics as `<prefix>.public.<table-name>`, but the `ByLogicalTableRouter` SMT reroutes all events to `aurora.cdc.all-tables`.
+- **`kinesisVpceSecurityGroupId` / `secretsManagerVpceSecurityGroupId`** — The security groups attached to your VPC endpoints. The CDK adds ingress rules allowing the DMS security group to reach these endpoints on port 443.
+- **`auroraSources`** — An array of Aurora source configurations. Each entry creates a separate DMS replication instance, source endpoint, and replication task. All tasks write to the same Kinesis stream.
+- **`secretArn`** — The Secrets Manager secret containing the database credentials. DMS reads `username`, `password`, `host`, and `port` from the secret.
 - **`tableKeys`** — The primary key column for each table. Firehose uses these to match incoming records against existing rows for update and delete operations in the Iceberg tables.
-- **`s3TablesBucketName`** — The name for your S3 table bucket. Table bucket names must be globally unique across all AWS accounts, similar to general purpose S3 bucket names.
+- **`s3TablesBucketName`** — The name for your S3 table bucket. Table bucket names must be globally unique across all AWS accounts.
 
-### Step 4: Deploy the CDK stacks
+### Step 5: Deploy the CDK stacks
 
-Deploy all eight stacks with a single command. CDK resolves the dependency order automatically:
+Deploy all six stacks with a single command. CDK resolves the dependency order automatically and creates all the pipeline infrastructure — Kinesis stream, DMS replication instances with endpoints and tasks, S3 Tables with Iceberg schemas, Lambda transform, Firehose IAM role, and Firehose delivery stream with backup bucket:
 
 ```bash
 npx cdk --app "npx ts-node bin/app-v2.ts" deploy --all
 ```
 
-When prompted, review the IAM changes and confirm the deployment. The CDK deploys the following stacks in dependency order:
+When prompted, review the IAM changes and confirm the deployment. The CDK deploys the following stacks:
 
-| Stack | What it creates |
-|-------|----------------|
-| `CdcMskCluster` | MSK cluster (2× kafka.m5.large brokers) with dual authentication (IAM for Firehose, unauthenticated for Debezium), multi-VPC private connectivity for Firehose PrivateLink, custom configuration with `auto.create.topics.enable=true`, MSK security group with ingress rules for Aurora and self-referencing rules for MSK Connect workers |
-| `CdcMskConnectIam` | MSK Connect service execution role with permissions for Kafka cluster operations, VPC networking, S3 plugin access, and Secrets Manager; plugin S3 bucket with SSE encryption and SSL-only policy; CloudWatch log group for connector logs |
-| `CdcDebeziumConnector` | Debezium PostgreSQL connector with `ByLogicalTableRouter` Single Message Transform (SMT) that routes CDC events from all three tables to a single Kafka topic (`aurora.cdc.all-tables`); provisioned capacity with 2 MCU × 2 workers |
-| `CdcS3Tables` | S3 table bucket, `aurora_cdc` namespace, and two Iceberg tables (`orders`, `products`) with full column schemas matching the Aurora source tables |
-| `CdcLambdaTransform` | Lambda function (`firehose-debezium-transform`) that converts Debezium CDC envelope format to flattened JSON, maps operation types, and sets `otfMetadata` routing for multi-table delivery |
-| `CdcFirehoseRole` | Firehose IAM role with permissions for MSK (including `kafka:CreateVpcConnection` for PrivateLink), S3 Tables, Glue Data Catalog, Lake Formation, VPC networking, Lambda invocation, and CloudWatch logging |
-| `CdcLakeFormation` | Lake Formation database-level and table-level permissions (ALL) for the Firehose role on the S3 Tables sub-catalog; MSK cluster resource policy allowing the Firehose service principal to create VPC connections |
-| `CdcFirehose` | Firehose delivery stream with MSK as source (private connectivity via PrivateLink), Lambda processing for CDC transformation and routing, Apache Iceberg Tables as destination with three table configurations, 1 MiB / 60-second buffer hints, and S3 backup bucket for failed records |
+| Stack | What CDK creates |
+|-------|-----------------|
+| `CdcKinesisStream` | Kinesis Data Stream (2 shards, 24-hour retention) — shared by all DMS tasks |
+| `CdcDms` | **Per Aurora source:** DMS replication instance, Aurora source endpoint (with Secrets Manager integration), replication task (`full-load-and-cdc`). **Shared:** Kinesis target endpoint, DMS security group, IAM roles for Kinesis writes and Secrets Manager reads, ingress rules on Kinesis and Secrets Manager VPC endpoint security groups |
+| `CdcS3Tables` | S3 table bucket, `pharma_lakehouse` namespace, 4 Iceberg tables (`clinical_trials`, `trial_subjects`, `drug_products`, `manufacturing_batches`) with full column schemas |
+| `CdcLambdaTransform` | Lambda function (`firehose-dms-transform`) with scoped IAM role and CloudWatch log group. Converts DMS CDC format to flattened JSON, maps operation types, drops control records, sets `otfMetadata` routing |
+| `CdcFirehoseRole` | Firehose IAM role with scoped permissions for Kinesis, S3 Tables, Glue Data Catalog (including S3 Tables sub-catalog), Lake Formation, Lambda invocation, S3 backup bucket, and CloudWatch logging |
+| `CdcFirehose` | Firehose delivery stream (Kinesis source → Lambda transform → Iceberg destination) with 4 table configurations and unique keys for upsert/delete. S3 backup bucket with SSL enforcement and server access logging |
 
-> **Note:** The MSK cluster takes approximately 25 minutes to create. The Debezium connector takes approximately 5 minutes after the cluster is ready. You can monitor the deployment progress in the AWS CloudFormation console. The total deployment time is approximately 35–40 minutes.
+> **Note:** DMS replication instances take approximately 10 minutes to create. The total deployment time is approximately 15 minutes.
 
-> **Note:** The Lake Formation permissions use the S3 Tables sub-catalog format (`<account-id>:s3tablescatalog/<table-bucket-name>`) for the `CatalogId` parameter. This format is not supported by the native `AWS::LakeFormation::PrincipalPermissions` CloudFormation resource, so the CDK stack uses an `AwsCustomResource` construct to grant permissions via the AWS SDK.
+All resources are tagged with `CostCenter: cdc-s3tables-poc` for cost allocation tracking.
 
-### Step 5: Verify the Debezium connector
+### Step 6: Grant Lake Formation permissions
 
-After the CDK deployment completes, verify that the Debezium connector is running and has completed its initial snapshot of the source tables.
-
-Check the connector status:
+After CDK deployment completes, run the Lake Formation grants script. This step is separate from CDK because the Lake Formation API for S3 Tables sub-catalogs has limited CloudFormation support:
 
 ```bash
-aws kafkaconnect list-connectors --region <your-region> \
-  --query 'connectors[?connectorName==`aurora-postgres-debezium-connector`].{Name:connectorName,State:connectorState}' \
-  --output table
+chmod +x scripts/setup-lakeformation-grants.sh
+./scripts/setup-lakeformation-grants.sh
 ```
 
-You should see output similar to:
+This grants the Firehose role `ALL` permissions on the `pharma_lakehouse` database and all tables in the S3 Tables catalog. The caller must be a Lake Formation admin.
 
-```
--------------------------------------------------------------
-|                       ListConnectors                       |
-+------------------------------------------+----------------+
-|                   Name                   |     State      |
-+------------------------------------------+----------------+
-|  aurora-postgres-debezium-connector      |  RUNNING       |
-+------------------------------------------+----------------+
-```
+### Step 7: Test DMS endpoint connections and start tasks
 
-Next, check the CloudWatch logs to confirm the connector has completed its initial snapshot and started streaming:
+DMS replication tasks are created in `ready` state. Before starting them, test the endpoint connections to verify network connectivity between the replication instances and both the source (Aurora) and target (Kinesis) endpoints. As recommended in [AWS DMS implementation guide: Building resilient database migrations](https://aws.amazon.com/blogs/database/aws-dms-implementation-guide-building-resilient-database-migrations-through-testing-monitoring-and-sops/), running connection tests as part of a proof of concept helps discover and remediate environmental issues early. For DMS replication instances in private subnets with a Kinesis target, ensure VPC endpoint connectivity is established as described in [Tune replication performance with AWS DMS for an Amazon Kinesis Data Streams target endpoint](https://aws.amazon.com/blogs/database/tune-replication-performance-with-aws-dms-for-an-amazon-kinesis-data-streams-target-endpoint-part-3/).
 
 ```bash
-aws logs tail /aws/msk-connect/aurora-cdc-debezium --follow --region <your-region>
+# Test connections (repeat for each replication instance + endpoint pair)
+aws dms test-connection \
+  --replication-instance-arn <replication-instance-arn> \
+  --endpoint-arn <endpoint-arn>
+
+# Check connection status
+aws dms describe-connections \
+  --query "Connections[].{Endpoint:EndpointIdentifier,Status:Status}"
+
+# Start tasks
+aws dms start-replication-task \
+  --replication-task-arn <task-arn> \
+  --start-replication-task-type start-replication
 ```
 
-You should see messages indicating the snapshot phase completing and the transition to streaming mode:
-
-```
-Finished exporting 0 records for table 'public.orders' (1 of 2 tables)
-Finished exporting 0 records for table 'public.products' (2 of 2 tables)
-Snapshot completed
-Starting streaming
-```
-
-If the tables were empty when the connector started, the export count is 0. If you had existing data, the snapshot captures all existing rows as `r` (read) operations, which the Lambda function maps to `insert` operations in the Iceberg tables.
-
-You can also verify that the Firehose delivery stream is active:
+Once started, DMS performs a full-load of existing data followed by continuous CDC. Monitor progress:
 
 ```bash
-aws firehose describe-delivery-stream \
-  --delivery-stream-name msk-to-s3tables-firehose \
-  --region <your-region> \
-  --query 'DeliveryStreamDescription.DeliveryStreamStatus'
+aws dms describe-replication-tasks \
+  --query "ReplicationTasks[].{Id:ReplicationTaskIdentifier,Status:Status,FullLoad:ReplicationTaskStats.FullLoadProgressPercent,Tables:ReplicationTaskStats.TablesLoaded}"
 ```
 
-The status should return `ACTIVE`.
+You should see both tasks in `running` status with `FullLoadProgressPercent: 100` and the correct number of tables loaded.
 
-### Step 6: Test the pipeline with sample data
+> **Note:** If connection tests fail, verify that the DMS security group has outbound access to the Aurora security group (port 5432) and the VPC endpoint security groups (port 443). The CDK stack creates these rules automatically, but pre-existing security group configurations may conflict.
 
-With the pipeline running, insert test data into the Aurora PostgreSQL source tables. Each insert triggers a CDC event that flows through the pipeline: Aurora WAL → Debezium → MSK topic → Firehose → Lambda transform → S3 Tables.
+### Step 8: Insert test data and verify initial load
 
-Connect to your Aurora PostgreSQL cluster and run the following inserts:
+With the pipeline running, insert test data into both Aurora clusters via the RDS Query Editor v2.
 
-```sql
--- Insert orders
-INSERT INTO public.orders (customer_id, order_date, total_amount, status)
-VALUES
-  (1, '2026-01-20', 299.99, 'shipped'),
-  (2, '2026-01-21', 149.50, 'processing'),
-  (1, '2026-01-22', 89.99, 'delivered');
+Run `scripts/1-insert-test-data.sql` — each section is clearly marked with the target cluster:
+- Connect to **Clinical Operations Cluster** (`clinical_db`): 4 clinical trials + 7 trial subjects
+- Connect to **Manufacturing & Supply Chain Cluster** (`manufacturing_db`): 4 drug products + 6 manufacturing batches
 
--- Insert products
-INSERT INTO public.products (product_name, category, price, stock_quantity)
-VALUES
-  ('Wireless Headphones', 'Electronics', 79.99, 150),
-  ('Running Shoes', 'Sports', 129.99, 75),
-  ('Coffee Maker', 'Kitchen', 49.99, 200);
-```
+Wait 60–90 seconds for CDC propagation, then verify in Athena. Select the S3 Tables catalog (`s3tablescatalog/<your-table-bucket-name>`) and `pharma_lakehouse` database in the Athena Query Editor.
 
-This creates 6 records across 2 tables. Each record generates a Debezium CDC event with operation type `c` (create), which the Lambda function maps to an `insert` operation in the corresponding Iceberg table.
+**clinical_trials** — 4 rows (CT-001 through CT-004, with CT-003 in `recruiting` status):
 
-### Step 7: Verify data delivery
+![Initial clinical_trials](docs/01-initial-clinical-trials.png)
 
-Records typically appear in S3 Tables within 60–90 seconds, depending on the Firehose buffer configuration (1 MiB buffer size or 60-second interval, whichever is reached first).
+**drug_products** — 4 rows (PROD-001 through PROD-004):
 
-Check the Firehose `IncomingRecords` metric to confirm records are flowing through the delivery stream:
+![Initial drug_products](docs/02-initial-drug-products.png)
 
-```bash
-aws cloudwatch get-metric-statistics \
-  --namespace AWS/Firehose \
-  --metric-name IncomingRecords \
-  --dimensions Name=DeliveryStreamName,Value=msk-to-s3tables-firehose \
-  --start-time $(date -u -v-10M +%Y-%m-%dT%H:%M:%S) \
-  --end-time $(date -u +%Y-%m-%dT%H:%M:%S) \
-  --period 60 --statistics Sum \
-  --region <your-region>
-```
+**manufacturing_batches** — 6 rows (BATCH-001 through BATCH-006):
 
-You should see a `Sum` value of 6 (or more, if you ran additional inserts). If the value is 0, wait another minute and retry — there is a short delay between MSK topic delivery and Firehose metric reporting.
+![Initial manufacturing_batches](docs/03-initial-manufacturing-batches.png)
 
-You can also check the Lambda transform function's invocation metrics to confirm it is processing records:
+**trial_subjects** — 7 rows (SUB-001 through SUB-007, including SUB-005 and SUB-006 in `screening`):
 
-```bash
-aws cloudwatch get-metric-statistics \
-  --namespace AWS/Lambda \
-  --metric-name Invocations \
-  --dimensions Name=FunctionName,Value=firehose-debezium-transform \
-  --start-time $(date -u -v-10M +%Y-%m-%dT%H:%M:%S) \
-  --end-time $(date -u +%Y-%m-%dT%H:%M:%S) \
-  --period 60 --statistics Sum \
-  --region <your-region>
-```
+![Initial trial_subjects](docs/04-initial-trial-subjects.png)
 
-If records are not appearing, check the Firehose error output in the backup S3 bucket and the Lambda function's CloudWatch logs for transformation errors.
+Now run the cross-domain join query from `scripts/2-verify-s3tables-initial.sql`. This query joins data from **both Aurora clusters** — something that would require federated queries across separate databases but is trivial once CDC unifies the data in S3 Tables:
 
-### Step 8: Query data using Amazon Athena
+![Initial join query](docs/05-initial-join-query.png)
 
-With data delivered to S3 Tables, you can query the Iceberg tables using Amazon Athena. S3 Tables integrates with the AWS Glue Data Catalog as a sub-catalog, so you reference tables using the S3 Tables catalog format.
+**Initial join results** — 3 active trials with their drug supply readiness:
 
-Open the Athena console, select the **AwsDataCatalog** data source, and run the following queries:
+![Initial join results](docs/06-initial-join-results.png)
 
-```sql
--- Query orders table
-SELECT * FROM "s3tablescatalog/<table-bucket-name>"."aurora_cdc"."orders";
+Note: CT-003 does not appear because its status is `recruiting` (filtered by `WHERE status = 'active'`).
 
--- Query products table
-SELECT * FROM "s3tablescatalog/<table-bucket-name>"."aurora_cdc"."products";
-```
+### Step 9: Test upsert and delete propagation
 
-Replace `<table-bucket-name>` with your S3 table bucket name. You should see the 3 records in each table that you inserted in Step 6.
+Run upsert and delete operations via the RDS Query Editor v2 against both Aurora clusters using `scripts/3-upsert-test-data.sql`. This executes 9 operations:
 
-Now test that update and delete operations propagate correctly through the pipeline. Run the following statements in Aurora:
+- Trial status change (CT-003: recruiting → active)
+- Subject enrollment updates (SUB-006: screening → enrolled, SUB-002: adverse event count increased)
+- New subject enrollments (SUB-008, SUB-009)
+- Subject withdrawal / **delete** (SUB-005 removed from CT-002)
+- Manufacturing batch QA release (BATCH-004: qa-review → released)
+- Batch status change (BATCH-005: in-progress → qa-review)
+- Emergency batch creation (BATCH-007)
+- Inventory consumption (BATCH-001: 48000 → 43000 units)
 
-```sql
--- Update an order status
-UPDATE public.orders SET status = 'delivered' WHERE order_id = 2;
+Wait 60–90 seconds, then run the same cross-domain join query in Athena:
 
--- Delete a product
-DELETE FROM public.products WHERE product_id = 3;
-```
+![Upsert join query](docs/07-upsert-join-query.png)
 
-Wait 60–90 seconds for the changes to propagate, then query Athena again:
+**Updated join results** — now shows 4 active trials (CT-003 appeared) with all CDC changes reflected:
 
-```sql
--- Verify the update: order_id 2 should now show 'delivered'
-SELECT order_id, status FROM "s3tablescatalog/<table-bucket-name>"."aurora_cdc"."orders";
+![Final join results](docs/10-final-join-results.png)
 
--- Verify the delete: product_id 3 (Coffee Maker) should be removed
-SELECT product_id, product_name FROM "s3tablescatalog/<table-bucket-name>"."aurora_cdc"."products";
-```
+**Key changes visible in the join results (compared to initial query):**
 
-The orders table should show `delivered` for order 2, and the products table should contain only 2 records (Wireless Headphones and Running Shoes). This confirms that the pipeline correctly handles all three CDC operation types: inserts, updates, and deletes.
+1. **CT-003 now appears** — status changed from `recruiting` → `active`, with 2 enrolled subjects and 9,730 available units in QA review
+2. **CT-001** — enrolled_subjects increased from 3 → 4, available_units decreased from 95,500 → 90,500
+3. **CT-002** — enrolled_subjects decreased from 2 → 1 (SUB-005 **deleted**), available_units increased from 28,000 → 57,000, released_batches increased from 1 → 2
+4. **CT-004** — in_progress_batches increased from 0 → 1 (emergency BATCH-007)
 
-> **Note:** Because S3 Tables provides automatic compaction and snapshot management for Iceberg tables, you do not need to run manual maintenance operations. S3 Tables handles compaction of small files and expiration of old snapshots automatically.
-
-You can also use Iceberg's time travel capability to query the table as it existed before the updates:
-
-```sql
--- Query the orders table as of 5 minutes ago
-SELECT * FROM "s3tablescatalog/<table-bucket-name>"."aurora_cdc"."orders"
-FOR TIMESTAMP AS OF current_timestamp - interval '5' minute;
-```
-
-This returns the original data before the update, demonstrating the time travel capability that Iceberg provides through S3 Tables.
+This demonstrates that **inserts**, **updates**, and **deletes** all flow correctly through the CDC pipeline from Aurora to S3 Tables, and the cross-domain join reflects changes from both clusters in near real-time.
 
 ## Cleaning up
 
-To avoid ongoing charges, delete the resources in reverse dependency order. The MSK cluster (~$550/month) is the largest cost driver and cannot be paused — only deleted.
+To avoid ongoing charges, delete the resources in reverse dependency order. DMS replication instances (~$70/month each) are the largest cost driver.
 
 Delete the CDK stacks:
 
@@ -374,19 +362,19 @@ npx cdk --app "npx ts-node bin/app-v2.ts" destroy --all
 
 When prompted, confirm the deletion of each stack. The stacks are deleted in reverse dependency order automatically.
 
-Delete the Debezium custom plugin and worker configuration that were created via CLI in Step 2:
+Delete the Secrets Manager secrets that were created manually:
 
 ```bash
-aws kafkaconnect delete-custom-plugin --custom-plugin-arn <plugin-arn>
-aws kafkaconnect delete-worker-configuration --worker-configuration-arn <worker-config-arn>
+aws secretsmanager delete-secret --secret-id aurora-cdc-clinical-db-credentials --force-delete-without-recovery
+aws secretsmanager delete-secret --secret-id aurora-cdc-manufacturing-db-credentials --force-delete-without-recovery
 ```
 
-Finally, clean up the Aurora PostgreSQL replication resources to stop WAL retention:
+Optionally, clean up the DMS VPC role if no longer needed:
 
-```sql
--- Connect to Aurora PostgreSQL
-SELECT pg_drop_replication_slot('debezium_slot');
-DROP PUBLICATION dbz_publication;
+```bash
+aws iam detach-role-policy --role-name dms-vpc-role \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AmazonDMSVPCManagementRole
+aws iam delete-role --role-name dms-vpc-role
 ```
 
-> **Important:** If you plan to redeploy the pipeline later, you do not need to drop the replication slot and publication. However, be aware that the replication slot continues to retain WAL segments while the connector is not running, which can increase storage usage on the Aurora cluster.
+> **Note:** The DMS VPC role is shared across all DMS deployments in the account. Only delete it if you have no other DMS resources.
