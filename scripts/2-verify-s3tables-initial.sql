@@ -4,7 +4,6 @@
 -- These queries verify the initial data landed and demonstrate the cross-domain
 -- join that would require federated queries across separate Aurora clusters.
 --
--- Athena catalog: s3tablescatalog/<your-table-bucket-name>
 -- Database:       pharma_lakehouse
 -- =============================================================================
 
@@ -12,16 +11,16 @@
 -- Verify row counts in each table
 -- -------------------------------------------------------
 SELECT 'clinical_trials' AS table_name, COUNT(*) AS row_count
-FROM "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."clinical_trials"
+FROM "pharma_lakehouse"."clinical_trials"
 UNION ALL
 SELECT 'trial_subjects', COUNT(*)
-FROM "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."trial_subjects"
+FROM "pharma_lakehouse"."trial_subjects"
 UNION ALL
 SELECT 'drug_products', COUNT(*)
-FROM "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."drug_products"
+FROM "pharma_lakehouse"."drug_products"
 UNION ALL
 SELECT 'manufacturing_batches', COUNT(*)
-FROM "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."manufacturing_batches";
+FROM "pharma_lakehouse"."manufacturing_batches";
 
 -- Expected: clinical_trials=4, trial_subjects=7, drug_products=4, manufacturing_batches=6
 
@@ -39,22 +38,30 @@ SELECT
     ct.therapeutic_area,
     dp.product_name,
     dp.product_line,
-    COUNT(DISTINCT ts.subject_id)                          AS enrolled_subjects,
+    COALESCE(subj.enrolled_subjects, 0)                    AS enrolled_subjects,
     ct.target_enrollment,
-    COALESCE(SUM(mb.available_units), 0)                   AS total_available_units,
-    COUNT(CASE WHEN mb.status = 'released' THEN 1 END)     AS released_batches,
-    COUNT(CASE WHEN mb.status = 'qa-review' THEN 1 END)    AS pending_qa_batches,
-    COUNT(CASE WHEN mb.status = 'in-progress' THEN 1 END)  AS in_progress_batches
-FROM "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."clinical_trials" ct
-JOIN "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."trial_subjects" ts
-    ON ct.trial_id = ts.trial_id
-JOIN "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."drug_products" dp
+    COALESCE(batch.total_available_units, 0)                AS total_available_units,
+    COALESCE(batch.released_batches, 0)                     AS released_batches,
+    COALESCE(batch.pending_qa_batches, 0)                   AS pending_qa_batches,
+    COALESCE(batch.in_progress_batches, 0)                  AS in_progress_batches
+FROM "pharma_lakehouse"."clinical_trials" ct
+JOIN "pharma_lakehouse"."drug_products" dp
     ON ct.drug_product_id = dp.product_id
-LEFT JOIN "s3tablescatalog/aurora-cdc-table-bucket-063337766236-us-east-1"."pharma_lakehouse"."manufacturing_batches" mb
-    ON dp.product_id = mb.product_id
+LEFT JOIN (
+    SELECT trial_id, COUNT(*) AS enrolled_subjects
+    FROM "pharma_lakehouse"."trial_subjects"
+    GROUP BY trial_id
+) subj ON ct.trial_id = subj.trial_id
+LEFT JOIN (
+    SELECT product_id,
+           SUM(available_units) AS total_available_units,
+           COUNT(CASE WHEN status = 'released' THEN 1 END) AS released_batches,
+           COUNT(CASE WHEN status = 'qa-review' THEN 1 END) AS pending_qa_batches,
+           COUNT(CASE WHEN status = 'in-progress' THEN 1 END) AS in_progress_batches
+    FROM "pharma_lakehouse"."manufacturing_batches"
+    GROUP BY product_id
+) batch ON dp.product_id = batch.product_id
 WHERE ct.status = 'active'
-GROUP BY ct.trial_id, ct.trial_name, ct.phase, ct.therapeutic_area,
-         dp.product_name, dp.product_line, ct.target_enrollment
 ORDER BY total_available_units ASC;
 
 -- Expected results (initial state):
