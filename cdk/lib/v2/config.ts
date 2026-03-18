@@ -19,6 +19,8 @@ export const CONFIG = {
   // VPC / Networking
   vpcId: '<your-vpc-id>',
   subnetIds: ['<subnet-az1>', '<subnet-az2>'],
+  kinesisVpceSecurityGroupId: '<kinesis-vpce-sg-id>',
+  secretsManagerVpceSecurityGroupId: '<secretsmanager-vpce-sg-id>',
 
   // Aurora sources
   auroraSources: [

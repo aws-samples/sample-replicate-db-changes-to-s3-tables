@@ -26,6 +26,13 @@ export class DmsStack extends cdk.Stack {
       auroraSg.addIngressRule(dmsSg, ec2.Port.tcp(src.port), `Allow DMS to access ${src.name}`);
     }
 
+    // Allow DMS to reach VPC endpoints for Kinesis and Secrets Manager
+    const kinesisVpceSg = ec2.SecurityGroup.fromSecurityGroupId(this, 'KinesisVpceSg', CONFIG.kinesisVpceSecurityGroupId);
+    kinesisVpceSg.addIngressRule(dmsSg, ec2.Port.tcp(443), 'Allow DMS to reach Kinesis VPC endpoint');
+
+    const smVpceSg = ec2.SecurityGroup.fromSecurityGroupId(this, 'SmVpceSg', CONFIG.secretsManagerVpceSecurityGroupId);
+    smVpceSg.addIngressRule(dmsSg, ec2.Port.tcp(443), 'Allow DMS to reach Secrets Manager VPC endpoint');
+
     // --- IAM role for DMS to read Secrets Manager ---
     const secretsAccessRole = new iam.Role(this, 'DmsSecretsRole', {
       roleName: CONFIG.dmsSecretsRoleName,
