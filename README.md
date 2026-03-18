@@ -392,51 +392,68 @@ Run `scripts/1-insert-test-data.sql` — each section is clearly marked with the
 
 **Step 2** — Wait 60–90 seconds for CDC propagation, then verify in Athena:
 
-Run `scripts/2-verify-s3tables-initial.sql` to:
-- Verify row counts in all 4 tables
-- Execute the cross-domain join showing trial drug supply readiness
+Run `scripts/2-verify-s3tables-initial.sql` to verify row counts and data in all 4 tables.
 
-The cross-domain join correlates clinical trial enrollment (from the Clinical cluster) with manufacturing batch inventory (from the Manufacturing cluster) — a query that would require federated queries across separate Aurora clusters but is trivial once data lands in S3 Tables:
+Select the S3 Tables catalog (`s3tablescatalog/<your-table-bucket-name>`) and `pharma_lakehouse` database in the Athena Query Editor, then query each table:
 
-```sql
-SELECT
-    ct.trial_id, ct.trial_name, ct.phase, ct.therapeutic_area,
-    dp.product_name,
-    COUNT(DISTINCT ts.subject_id) AS enrolled_subjects,
-    ct.target_enrollment,
-    COALESCE(SUM(mb.available_units), 0) AS total_available_units,
-    COUNT(CASE WHEN mb.status = 'released' THEN 1 END) AS released_batches
-FROM clinical_trials ct
-JOIN trial_subjects ts ON ct.trial_id = ts.trial_id
-JOIN drug_products dp ON ct.drug_product_id = dp.product_id
-LEFT JOIN manufacturing_batches mb ON dp.product_id = mb.product_id
-WHERE ct.status = 'active'
-GROUP BY ct.trial_id, ct.trial_name, ct.phase, ct.therapeutic_area,
-         dp.product_name, ct.target_enrollment;
-```
+**clinical_trials** — 4 rows (CT-001 through CT-004, with CT-003 in `recruiting` status):
 
-### Case 2: Upsert Propagation
+![Initial clinical_trials](docs/01-initial-clinical-trials.png)
 
-**Step 3** — Run upsert operations via the RDS Query Editor v2 against both Aurora clusters:
+**drug_products** — 4 rows (PROD-001 through PROD-004):
 
-Run `scripts/3-upsert-test-data.sql` which executes 8 operations across both clusters:
-- Trial status change (recruiting → active)
-- Subject enrollment updates and new enrollments
-- Manufacturing batch QA release
-- Inventory consumption
-- Emergency batch creation
+![Initial drug_products](docs/02-initial-drug-products.png)
 
-**Step 4** — Wait 60–90 seconds, then verify upserts propagated in Athena:
+**manufacturing_batches** — 6 rows (BATCH-001 through BATCH-006):
 
-Run `scripts/4-verify-upserts.sql` to:
-- Verify each individual upsert landed correctly
-- Re-run the cross-domain join and compare with initial results
+![Initial manufacturing_batches](docs/03-initial-manufacturing-batches.png)
 
-Key changes visible in the updated join results:
-1. CT-003 now appears (status changed from `recruiting` → `active`)
-2. Enrollment counts increased (new subjects added)
-3. Available units changed (batches released, inventory consumed)
-4. New emergency batch visible for low-supply drug
+**trial_subjects** — 7 rows (SUB-001 through SUB-007, including SUB-005 and SUB-006 in `screening`):
+
+![Initial trial_subjects](docs/04-initial-trial-subjects.png)
+
+**Step 3** — Run the cross-domain join query that correlates clinical trial enrollment (from the Clinical cluster) with manufacturing batch inventory (from the Manufacturing cluster):
+
+![Initial join query](docs/05-initial-join-query.png)
+
+This query joins data from **both Aurora clusters** — something that would require federated queries across separate databases but is trivial once CDC unifies the data in S3 Tables.
+
+**Initial join results** — 3 active trials with their drug supply readiness:
+
+![Initial join results](docs/06-initial-join-results.png)
+
+Note: CT-003 does not appear because its status is `recruiting` (filtered by `WHERE status = 'active'`).
+
+### Case 2: Upsert and Delete Propagation
+
+**Step 4** — Run upsert and delete operations via the RDS Query Editor v2 against both Aurora clusters:
+
+Run `scripts/3-upsert-test-data.sql` which executes 9 operations across both clusters:
+- Trial status change (CT-003: recruiting → active)
+- Subject enrollment updates (SUB-006: screening → enrolled, SUB-002: adverse event count increased)
+- New subject enrollments (SUB-008, SUB-009)
+- Subject withdrawal / **delete** (SUB-005 removed from CT-002)
+- Manufacturing batch QA release (BATCH-004: qa-review → released)
+- Batch status change (BATCH-005: in-progress → qa-review)
+- Emergency batch creation (BATCH-007)
+- Inventory consumption (BATCH-001: 48000 → 43000 units)
+
+**Step 5** — Wait 60–90 seconds, then run the same cross-domain join query in Athena:
+
+![Upsert join query](docs/07-upsert-join-query.png)
+
+**Updated join results** — now shows 4 active trials (CT-003 appeared) with all CDC changes reflected:
+
+![Final join results](docs/10-final-join-results.png)
+
+**Key changes visible in the join results (compared to initial query):**
+
+1. **CT-003 now appears** — status changed from `recruiting` → `active`, with 2 enrolled subjects and 9,730 available units in QA review
+2. **CT-001** — enrolled_subjects increased from 3 → 4, available_units decreased from 95,500 → 90,500
+3. **CT-002** — enrolled_subjects decreased from 2 → 1 (SUB-005 **deleted**), available_units increased from 28,000 → 57,000, released_batches increased from 1 → 2
+4. **CT-004** — in_progress_batches increased from 0 → 1 (emergency BATCH-007)
+
+This demonstrates that **inserts**, **updates**, and **deletes** all flow correctly through the CDC pipeline from Aurora to S3 Tables, and the cross-domain join reflects changes from both clusters in near real-time.
 
 ## Project Structure
 
