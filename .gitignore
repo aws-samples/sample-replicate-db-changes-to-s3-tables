@@ -9,6 +9,7 @@ Stream Aurora to S3Tables Proposal.docx
 # CDK
 cdk/cdk.out/
 cdk/node_modules/
+cdk/test/
 
 # Generated
 generated-diagrams/
