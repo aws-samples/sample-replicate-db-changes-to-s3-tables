@@ -19,38 +19,60 @@ export class FirehoseRoleStack extends cdk.Stack {
       assumedBy: new iam.ServicePrincipal('firehose.amazonaws.com'),
     });
 
+    // Kinesis source
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['kinesis:DescribeStream', 'kinesis:GetShardIterator', 'kinesis:GetRecords', 'kinesis:ListShards'],
       resources: [props.kinesisStreamArn],
     }));
 
-    const s3TablesBase = `arn:aws:s3tables:${CONFIG.region}:${CONFIG.account}:bucket/${CONFIG.s3TablesBucketName}`;
+    // Glue Data Catalog — must include root catalog, s3tablescatalog, and wildcard paths
+    // Matches the working CloudFormation template pattern
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['glue:GetDatabase', 'glue:GetTable', 'glue:GetTableVersion', 'glue:GetTableVersions', 'glue:UpdateTable'],
+      resources: [
+        `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:catalog`,
+        `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:catalog/s3tablescatalog`,
+        `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:catalog/s3tablescatalog/*`,
+        `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:database/*`,
+        `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:table/*/*`,
+      ],
+    }));
+
+    // Lake Formation
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['lakeformation:GetDataAccess'],
+      resources: ['*'],
+    }));
+
+    // S3 Tables
     role.addToPolicy(new iam.PolicyStatement({
       actions: [
         's3tables:GetTable', 's3tables:GetTableBucket', 's3tables:GetTableMetadataLocation',
         's3tables:PutTableData', 's3tables:UpdateTableMetadataLocation',
         's3tables:GetTableMaintenanceConfiguration', 's3tables:GetTableMaintenanceJobStatus',
       ],
-      resources: [s3TablesBase, `${s3TablesBase}/*`],
-    }));
-
-    role.addToPolicy(new iam.PolicyStatement({
-      actions: [
-        'glue:GetDatabase', 'glue:GetTable', 'glue:GetTableVersion', 'glue:GetTableVersions', 'glue:UpdateTable',
-        'lakeformation:GetDataAccess',
-        's3:GetObject', 's3:PutObject', 's3:DeleteObject', 's3:ListBucket', 's3:GetBucketLocation',
-      ],
       resources: ['*'],
     }));
 
+    // S3 — backup bucket + S3 Tables managed storage
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject', 's3:ListBucket', 's3:GetBucketLocation'],
+      resources: [
+        `arn:aws:s3:::${CONFIG.firehoseBackupBucket}`,
+        `arn:aws:s3:::${CONFIG.firehoseBackupBucket}/*`,
+      ],
+    }));
+
+    // Lambda transform
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['lambda:InvokeFunction', 'lambda:GetFunctionConfiguration'],
       resources: [props.lambdaArn],
     }));
 
+    // CloudWatch Logs
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'],
-      resources: [`arn:aws:logs:${CONFIG.region}:${CONFIG.account}:log-group:/aws/kinesisfirehose/*`],
+      resources: [`arn:aws:logs:${CONFIG.region}:${CONFIG.account}:log-group:/aws/kinesisfirehose/${CONFIG.firehoseDeliveryStreamName}:*`],
     }));
 
     this.roleArn = role.roleArn;

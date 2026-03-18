@@ -29,7 +29,10 @@ export class DmsStack extends cdk.Stack {
     // --- IAM role for DMS to read Secrets Manager ---
     const secretsAccessRole = new iam.Role(this, 'DmsSecretsRole', {
       roleName: CONFIG.dmsSecretsRoleName,
-      assumedBy: new iam.ServicePrincipal('dms.amazonaws.com'),
+      assumedBy: new iam.CompositePrincipal(
+        new iam.ServicePrincipal('dms.amazonaws.com'),
+        new iam.ServicePrincipal(`dms.${CONFIG.region}.amazonaws.com`),
+      ),
     });
     const uniqueSecretArns = [...new Set(CONFIG.auroraSources.map(s => s.secretArn))];
     secretsAccessRole.addToPolicy(new iam.PolicyStatement({
@@ -91,8 +94,6 @@ export class DmsStack extends cdk.Stack {
         endpointIdentifier: `aurora-source-${suffix}`,
         endpointType: 'source',
         engineName: 'aurora-postgresql',
-        serverName: src.endpoint,
-        port: src.port,
         databaseName: src.dbName,
         postgreSqlSettings: {
           secretsManagerSecretId: src.secretArn,

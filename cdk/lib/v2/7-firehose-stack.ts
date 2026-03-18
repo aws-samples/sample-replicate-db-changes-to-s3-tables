@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import * as firehose from 'aws-cdk-lib/aws-kinesisfirehose';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 import { CONFIG } from './config';
 
@@ -11,8 +12,29 @@ interface Props extends cdk.StackProps {
 }
 
 export class FirehoseStack extends cdk.Stack {
+  public readonly backupBucketArn: string;
+
   constructor(scope: Construct, id: string, props: Props) {
     super(scope, id, props);
+
+    // Access logging bucket
+    const accessLogBucket = new s3.Bucket(this, 'AccessLogBucket', {
+      bucketName: `${CONFIG.firehoseBackupBucket}-access-logs`,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+      enforceSSL: true,
+    });
+
+    // Backup bucket with access logging and SSL enforcement
+    const backupBucket = new s3.Bucket(this, 'BackupBucket', {
+      bucketName: CONFIG.firehoseBackupBucket,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+      enforceSSL: true,
+      serverAccessLogsBucket: accessLogBucket,
+      serverAccessLogsPrefix: 'access-logs/',
+    });
+    this.backupBucketArn = backupBucket.bucketArn;
 
     const logGroup = new logs.LogGroup(this, 'LogGroup', {
       logGroupName: `/aws/kinesisfirehose/${CONFIG.firehoseDeliveryStreamName}`,
@@ -57,7 +79,7 @@ export class FirehoseStack extends cdk.Stack {
           logStreamName: logStream.logStreamName,
         },
         s3Configuration: {
-          bucketArn: `arn:aws:s3:::${CONFIG.firehoseBackupBucket}`,
+          bucketArn: backupBucket.bucketArn,
           roleArn: props.roleArn,
           prefix: 'backup/',
           errorOutputPrefix: 'errors/',

@@ -13,33 +13,33 @@ interface AuroraSource {
 export const COST_TAG = { key: 'CostCenter', value: 'cdc-s3tables-poc' };
 
 export const CONFIG = {
-  account: '063337766236',
-  region: 'us-east-1',
+  account: '<your-account-id>',
+  region: '<your-region>',
 
   // VPC / Networking
-  vpcId: 'vpc-06d31004a0ac2b8de',
-  subnetIds: ['subnet-0215dd02b9e3edbde', 'subnet-0ad591a7a23c94b6c'],
+  vpcId: '<your-vpc-id>',
+  subnetIds: ['<subnet-az1>', '<subnet-az2>'],
 
   // Aurora sources
   auroraSources: [
     {
       name: 'clinical',
-      endpoint: 'aurora-cdc-rds-auroracluster-l1vzx1j2gxdb.cluster-crkeeemtkh5z.us-east-1.rds.amazonaws.com',
+      endpoint: '<clinical-cluster-endpoint>',
       port: 5432,
       dbName: 'clinical_db',
       user: 'dbadmin',
-      secretArn: 'arn:aws:secretsmanager:us-east-1:063337766236:secret:aurora-cdc-credentials-25ImGm',
-      securityGroupId: 'sg-06df333226cad343e',
+      secretArn: '<clinical-secret-arn>',
+      securityGroupId: '<clinical-aurora-sg-id>',
       tables: 'public.clinical_trials,public.trial_subjects',
     },
     {
       name: 'manufacturing',
-      endpoint: 'aurora-cdc-rds-auroracluster-l1vzx1j2gxdb.cluster-crkeeemtkh5z.us-east-1.rds.amazonaws.com',
+      endpoint: '<manufacturing-cluster-endpoint>',
       port: 5432,
       dbName: 'manufacturing_db',
       user: 'dbadmin',
-      secretArn: 'arn:aws:secretsmanager:us-east-1:063337766236:secret:aurora-cdc-credentials-25ImGm',
-      securityGroupId: 'sg-06df333226cad343e',
+      secretArn: '<manufacturing-secret-arn>',
+      securityGroupId: '<manufacturing-aurora-sg-id>',
       tables: 'public.drug_products,public.manufacturing_batches',
     },
   ] as AuroraSource[],
@@ -51,7 +51,7 @@ export const CONFIG = {
 
   // DMS
   dmsInstanceClass: 'dms.t3.medium',
-  dmsEngineVersion: '3.5.3',
+  dmsEngineVersion: '3.5.4',
   dmsAllocatedStorage: 50,
   dmsSubnetGroupName: 'aurora-cdc-dms-subnet-group',
   dmsSecretsRoleName: 'dms-secrets-access-role',
@@ -63,7 +63,7 @@ export const CONFIG = {
   lambdaMemorySize: 256,
 
   // S3 Tables
-  s3TablesBucketName: 'aurora-cdc-table-bucket-063337766236-us-east-1',
+  s3TablesBucketName: '<your-s3-table-bucket-name>',
   s3TablesNamespace: 'pharma_lakehouse',
   tables: ['clinical_trials', 'trial_subjects', 'drug_products', 'manufacturing_batches'] as const,
   tableKeys: {
@@ -76,7 +76,7 @@ export const CONFIG = {
   // Firehose
   firehoseDeliveryStreamName: 'kinesis-to-s3tables-firehose',
   firehoseRoleName: 'firehose-kinesis-s3tables-role',
-  firehoseBackupBucket: 'firehose-backup-063337766236-us-east-1',
+  firehoseBackupBucket: '<your-firehose-backup-bucket-name>',
   firehoseBufferIntervalSeconds: 60,
   firehoseBufferSizeMb: 1,
 };
