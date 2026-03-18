@@ -38,6 +38,9 @@ INSERT INTO public.trial_subjects VALUES
   ('SUB-008', 'CT-001', '2026-03-18', 'active',   'treatment', 'SITE-103', 0, '2026-03-18', NOW()),
   ('SUB-009', 'CT-003', '2026-03-18', 'enrolled', 'placebo',   'SITE-302', 0, NULL,         NOW());
 
+-- Scenario E: Subject SUB-005 withdrawn from trial CT-002 (DELETE)
+DELETE FROM public.trial_subjects WHERE subject_id = 'SUB-005';
+
 
 -- #############################################################################
 -- CLUSTER 2: Manufacturing & Supply Chain Aurora Cluster
@@ -63,8 +66,8 @@ WHERE batch_id = 'BATCH-005';
 INSERT INTO public.manufacturing_batches VALUES
   ('BATCH-007', 'PROD-004', 'Indianapolis Plant B', 10000, 'in-progress', NULL, '2026-03-18', '2028-03-18', 0, NOW());
 
--- Scenario H: Existing inventory consumed — reduce available units
+-- Scenario H: Existing inventory consumed — set available units to post-consumption value
 UPDATE public.manufacturing_batches
-SET available_units = available_units - 5000,
+SET available_units = 43000,
     updated_at = NOW()
 WHERE batch_id = 'BATCH-001';
