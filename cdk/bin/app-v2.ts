@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import 'source-map-support/register';
 import * as cdk from 'aws-cdk-lib';
-import { Aspects } from 'aws-cdk-lib';
+import { Aspects, Tags } from 'aws-cdk-lib';
 import { AwsSolutionsChecks } from 'cdk-nag';
 import { KinesisStreamStack } from '../lib/v2/1-kinesis-stream-stack';
 import { DmsStack } from '../lib/v2/2-dms-stack';
@@ -10,7 +10,7 @@ import { LambdaTransformStack } from '../lib/v2/4-lambda-transform-stack';
 import { FirehoseRoleStack } from '../lib/v2/5-firehose-role-stack';
 import { LakeFormationStack } from '../lib/v2/6-lakeformation-stack';
 import { FirehoseStack } from '../lib/v2/7-firehose-stack';
-import { CONFIG } from '../lib/v2/config';
+import { CONFIG, COST_TAG } from '../lib/v2/config';
 
 const app = new cdk.App();
 const env = { account: CONFIG.account, region: CONFIG.region };
@@ -53,6 +53,9 @@ const firehose = new FirehoseStack(app, 'CdcFirehose', {
   lambdaArn: lambda.functionArn,
 });
 firehose.addDependency(lf);
+
+// Cost allocation tag on all resources
+Tags.of(app).add(COST_TAG.key, COST_TAG.value);
 
 // cdk-nag: AWS Solutions checks
 Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));

@@ -15,22 +15,31 @@ export class DmsStack extends cdk.Stack {
 
     const vpc = ec2.Vpc.fromLookup(this, 'Vpc', { vpcId: CONFIG.vpcId });
 
-    // --- DMS security group (shared by all replication instances) ---
     const dmsSg = new ec2.SecurityGroup(this, 'DmsSg', {
       vpc,
       description: 'Security group for DMS replication instances',
       allowAllOutbound: true,
     });
 
-    // Allow DMS to reach each Aurora cluster
     for (const src of CONFIG.auroraSources) {
       const auroraSg = ec2.SecurityGroup.fromSecurityGroupId(this, `AuroraSg-${src.name}`, src.securityGroupId);
       auroraSg.addIngressRule(dmsSg, ec2.Port.tcp(src.port), `Allow DMS to access ${src.name}`);
     }
 
-    // --- Kinesis target role ---
+    // --- IAM role for DMS to read Secrets Manager ---
+    const secretsAccessRole = new iam.Role(this, 'DmsSecretsRole', {
+      roleName: CONFIG.dmsSecretsRoleName,
+      assumedBy: new iam.ServicePrincipal('dms.amazonaws.com'),
+    });
+    const uniqueSecretArns = [...new Set(CONFIG.auroraSources.map(s => s.secretArn))];
+    secretsAccessRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['secretsmanager:GetSecretValue'],
+      resources: uniqueSecretArns,
+    }));
+
+    // --- IAM role for DMS to write to Kinesis ---
     const kinesisTargetRole = new iam.Role(this, 'DmsKinesisRole', {
-      roleName: 'dms-kinesis-target-role',
+      roleName: CONFIG.dmsKinesisRoleName,
       assumedBy: new iam.ServicePrincipal('dms.amazonaws.com'),
     });
     kinesisTargetRole.addToPolicy(new iam.PolicyStatement({
@@ -40,14 +49,14 @@ export class DmsStack extends cdk.Stack {
 
     // --- Shared subnet group ---
     const subnetGroup = new dms.CfnReplicationSubnetGroup(this, 'SubnetGroup', {
-      replicationSubnetGroupIdentifier: 'aurora-cdc-dms-subnet-group',
+      replicationSubnetGroupIdentifier: CONFIG.dmsSubnetGroupName,
       replicationSubnetGroupDescription: 'Subnets for DMS replication instances',
       subnetIds: CONFIG.subnetIds,
     });
 
     // --- Shared Kinesis target endpoint ---
     const targetEndpoint = new dms.CfnEndpoint(this, 'KinesisTarget', {
-      endpointIdentifier: 'kinesis-target',
+      endpointIdentifier: `${CONFIG.kinesisStreamName}-target`,
       endpointType: 'target',
       engineName: 'kinesis',
       kinesisSettings: {
@@ -72,11 +81,12 @@ export class DmsStack extends cdk.Stack {
         vpcSecurityGroupIds: [dmsSg.securityGroupId],
         publiclyAccessible: false,
         multiAz: false,
-        allocatedStorage: 50,
-        engineVersion: '3.5.3',
+        allocatedStorage: CONFIG.dmsAllocatedStorage,
+        engineVersion: CONFIG.dmsEngineVersion,
       });
       replInstance.addDependency(subnetGroup);
 
+      // Use PostgreSqlSettings with Secrets Manager — no plaintext credentials
       const sourceEndpoint = new dms.CfnEndpoint(this, `Source-${suffix}`, {
         endpointIdentifier: `aurora-source-${suffix}`,
         endpointType: 'source',
@@ -84,11 +94,12 @@ export class DmsStack extends cdk.Stack {
         serverName: src.endpoint,
         port: src.port,
         databaseName: src.dbName,
-        username: src.user,
-        extraConnectionAttributes: `secretsManagerSecretId=${src.secretArn};secretsManagerAccessRoleArn=`,
+        postgreSqlSettings: {
+          secretsManagerSecretId: src.secretArn,
+          secretsManagerAccessRoleArn: secretsAccessRole.roleArn,
+        },
       });
 
-      // Build selection rules from the source's table list
       const tables = src.tables.split(',').map(t => t.trim());
       const tableMappings = JSON.stringify({
         rules: tables.map((t, i) => {

@@ -1,13 +1,13 @@
 import json
 import base64
 import logging
+import os
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-# DMS operations: load (full-load), insert, update, delete
 OPERATION_MAP = {'load': 'insert', 'insert': 'insert', 'update': 'update', 'delete': 'delete'}
-DATABASE_NAME = 'aurora_cdc'
+DATABASE_NAME = os.environ.get('DATABASE_NAME', 'pharma_lakehouse')
 
 
 def lambda_handler(event, context):
@@ -21,7 +21,6 @@ def lambda_handler(event, context):
             metadata = cdc_event.get('metadata', {})
             record_type = metadata.get('record-type', 'data')
 
-            # Drop control records (create-table, etc.)
             if record_type != 'data':
                 output.append({'recordId': record['recordId'], 'result': 'Dropped', 'data': record['data']})
                 continue

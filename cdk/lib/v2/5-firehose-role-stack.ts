@@ -15,17 +15,15 @@ export class FirehoseRoleStack extends cdk.Stack {
     super(scope, id, props);
 
     const role = new iam.Role(this, 'Role', {
-      roleName: 'firehose-kinesis-s3tables-role',
+      roleName: CONFIG.firehoseRoleName,
       assumedBy: new iam.ServicePrincipal('firehose.amazonaws.com'),
     });
 
-    // Kinesis source permissions
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['kinesis:DescribeStream', 'kinesis:GetShardIterator', 'kinesis:GetRecords', 'kinesis:ListShards'],
       resources: [props.kinesisStreamArn],
     }));
 
-    // S3 Tables permissions
     const s3TablesBase = `arn:aws:s3tables:${CONFIG.region}:${CONFIG.account}:bucket/${CONFIG.s3TablesBucketName}`;
     role.addToPolicy(new iam.PolicyStatement({
       actions: [
@@ -36,7 +34,6 @@ export class FirehoseRoleStack extends cdk.Stack {
       resources: [s3TablesBase, `${s3TablesBase}/*`],
     }));
 
-    // Glue, Lake Formation, S3, VPC
     role.addToPolicy(new iam.PolicyStatement({
       actions: [
         'glue:GetDatabase', 'glue:GetTable', 'glue:GetTableVersion', 'glue:GetTableVersions', 'glue:UpdateTable',
@@ -46,13 +43,11 @@ export class FirehoseRoleStack extends cdk.Stack {
       resources: ['*'],
     }));
 
-    // Lambda transform
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['lambda:InvokeFunction', 'lambda:GetFunctionConfiguration'],
       resources: [props.lambdaArn],
     }));
 
-    // CloudWatch Logs
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'],
       resources: [`arn:aws:logs:${CONFIG.region}:${CONFIG.account}:log-group:/aws/kinesisfirehose/*`],

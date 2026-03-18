@@ -15,14 +15,14 @@ export class FirehoseStack extends cdk.Stack {
     super(scope, id, props);
 
     const logGroup = new logs.LogGroup(this, 'LogGroup', {
-      logGroupName: '/aws/kinesisfirehose/kinesis-to-s3tables',
+      logGroupName: `/aws/kinesisfirehose/${CONFIG.firehoseDeliveryStreamName}`,
       retention: logs.RetentionDays.ONE_WEEK,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
     const logStream = new logs.LogStream(this, 'LogStream', { logGroup, logStreamName: 'IcebergDelivery' });
 
     new firehose.CfnDeliveryStream(this, 'Firehose', {
-      deliveryStreamName: 'kinesis-to-s3tables-firehose',
+      deliveryStreamName: CONFIG.firehoseDeliveryStreamName,
       deliveryStreamType: 'KinesisStreamAsSource',
       kinesisStreamSourceConfiguration: {
         kinesisStreamArn: props.kinesisStreamArn,
@@ -45,12 +45,12 @@ export class FirehoseStack extends cdk.Stack {
             type: 'Lambda',
             parameters: [
               { parameterName: 'LambdaArn', parameterValue: props.lambdaArn },
-              { parameterName: 'BufferSizeInMBs', parameterValue: '1' },
-              { parameterName: 'BufferIntervalInSeconds', parameterValue: '60' },
+              { parameterName: 'BufferSizeInMBs', parameterValue: `${CONFIG.firehoseBufferSizeMb}` },
+              { parameterName: 'BufferIntervalInSeconds', parameterValue: `${CONFIG.firehoseBufferIntervalSeconds}` },
             ],
           }],
         },
-        bufferingHints: { intervalInSeconds: 60, sizeInMBs: 1 },
+        bufferingHints: { intervalInSeconds: CONFIG.firehoseBufferIntervalSeconds, sizeInMBs: CONFIG.firehoseBufferSizeMb },
         cloudWatchLoggingOptions: {
           enabled: true,
           logGroupName: logGroup.logGroupName,

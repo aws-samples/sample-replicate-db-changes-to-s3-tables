@@ -13,7 +13,7 @@ export class KinesisStreamStack extends cdk.Stack {
     const stream = new kinesis.Stream(this, 'CdcStream', {
       streamName: CONFIG.kinesisStreamName,
       shardCount: CONFIG.kinesisShardCount,
-      retentionPeriod: cdk.Duration.hours(24),
+      retentionPeriod: cdk.Duration.hours(CONFIG.kinesisRetentionHours),
       streamMode: kinesis.StreamMode.PROVISIONED,
     });
 
