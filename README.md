@@ -1,8 +1,11 @@
 # Real-Time CDC from Amazon Aurora to Amazon S3 Tables using AWS DMS
 
 ## Overview
+Organizations running transactional workloads on Amazon Aurora increasingly need to make operational data available for analytics without impacting production performance. Traditional approaches—such as ETL pipelines or batch exports—introduce latency, operational overhead, and require significant custom code. For teams building modern data lakes on Apache Iceberg, the challenge is even greater: CDC pipelines must correctly handle INSERT, UPDATE, and DELETE operations, maintain ACID guarantees, and manage schema evolution without data gaps.
 
-This solution builds a near real-time change data capture (CDC) pipeline that streams data from multiple Amazon Aurora PostgreSQL clusters into Apache Iceberg tables in Amazon S3 Tables using AWS DMS, Amazon Kinesis Data Streams, AWS Lambda, and Amazon Data Firehose. It enables cross-domain analytics across isolated Aurora clusters — such as joining clinical trial enrollment with manufacturing batch inventory — without impacting transactional workloads or requiring federated queries.
+Until recently, achieving this required continuously running custom Spark streaming jobs on AWS Glue or Amazon EMR, leading to high compute costs and ongoing engineering effort. Amazon Data Firehose now supports Apache Iceberg as a native destination, eliminating the need for custom code.
+
+In this post, we present a fully managed, near real-time CDC pipeline that streams changes from multiple Amazon Aurora PostgreSQL or MySQL clusters into Apache Iceberg tables in Amazon S3 using AWS DMS, Kinesis Data Streams, Lambda, and Firehose—enabling scalable, cross-domain analytics with minimal operational burden.
 
 ### CDC Pipeline
 
@@ -12,33 +15,74 @@ This solution builds a near real-time change data capture (CDC) pipeline that st
 
 The pipeline consists of six components working together:
 
-1. **Aurora PostgreSQL** — Source databases with logical replication enabled. Each Aurora cluster serves a different line of business. DMS reads the PostgreSQL WAL (Write-Ahead Log) to capture row-level changes without impacting database performance.
+Amazon Aurora PostgreSQL — Source databases for different business domains (for example, Clinical Operations and Manufacturing). Logical replication is enabled, allowing AWS DMS to read the PostgreSQL Write-Ahead Log (WAL) and capture row-level changes without impacting transactional workloads.
 
-2. **AWS DMS** — Managed replication service that reads the PostgreSQL replication stream and publishes CDC events to a Kinesis Data Stream. One DMS replication instance and task is created per Aurora source. DMS authenticates to Aurora using credentials stored in AWS Secrets Manager.
+AWS Database Migration Service (AWS DMS) — Dedicated replication instances ingest CDC events from each Aurora cluster and publish them to a central streaming layer. DMS securely retrieves database credentials from AWS Secrets Manager and ensures reliable change capture.
 
-3. **Amazon Kinesis Data Streams** — A shared stream that receives CDC events from all DMS tasks. Acts as a durable, ordered buffer between DMS and Firehose. Each record includes DMS metadata identifying the source schema and table.
+Amazon Kinesis Data Streams — A shared ingestion stream that receives CDC events from all DMS tasks. It acts as a durable, ordered buffer, decoupling upstream change capture from downstream processing while preserving event sequencing.
 
-4. **AWS Lambda** — Transform function that converts DMS CDC events into Iceberg-compatible records. It extracts the `data` payload, maps DMS operation types (`load`/`insert`/`update`/`delete`), drops control records, and sets `otfMetadata` routing to direct each record to the correct destination table.
+AWS Lambda (Transformation Layer) — Invoked by Amazon Data Firehose to process incoming records. It transforms DMS CDC events into Apache Iceberg-compatible format by extracting payloads, mapping operation types (insert, update, delete), filtering control records, and enriching each record with routing metadata.
 
-5. **Amazon Data Firehose** — Delivery stream with Kinesis as source and Apache Iceberg Tables as destination. Invokes the Lambda function for record transformation and writes to the correct Iceberg table based on the routing metadata.
+Amazon Data Firehose — Fully managed delivery service that consumes data from Kinesis Data Streams, applies Lambda-based transformations, and writes records into Apache Iceberg tables. It also handles failed record delivery to an S3 backup bucket for durability and troubleshooting.
 
-6. **Amazon S3 Tables** — Managed Apache Iceberg tables organized in a namespace (`pharma_lakehouse`). Supports row-level operations (insert, update, delete) with automatic compaction and snapshot management. AWS Lake Formation provides centralized governance and access control.
+Access Governance (AWS Lake Formation + AWS Glue Data Catalog) — Provides centralized governance and metadata management. Lake Formation enforces fine-grained access control, while the Glue Data Catalog maintains table definitions and schema metadata for the Iceberg tables.
+
+Amazon S3 Tables (Apache Iceberg) with Amazon Athena — The storage and analytics layer. Data is written into Iceberg tables within a unified namespace (for example, pharma_lakehouse), supporting ACID transactions, schema evolution, and row-level operations. Amazon Athena enables direct querying for cross-domain analytics.
 
 ## Deployment
 
 ### Prerequisites
 
-- An existing VPC with at least 2 subnets, VPC endpoints for Kinesis and Secrets Manager
 - Aurora PostgreSQL clusters with `rds.logical_replication = 1` enabled
-- Secrets Manager secrets for each Aurora source (containing `username`, `password`, `host`, `port`, `dbname`)
 - The `dms-vpc-role` IAM role for DMS VPC management
 - AWS CDK v2, Node.js 18+, AWS CLI v2
 
 ### Step 1: Create Aurora databases and tables
 
-Run `scripts/0-setup-aurora-tables.sql` via the RDS Query Editor v2 on each Aurora cluster.
+Run `scripts/0-setup-aurora-tables.sql`
 
 ### Step 2: Configure and deploy
+
+Open `cdk/lib/v2/config.ts` and update the configuration values to match your environment:
+
+```typescript
+export const CONFIG = {
+  account: '<your-account-id>',
+  region: '<your-region>',
+
+  vpcId: '<your-vpc-id>',
+  subnetIds: ['<subnet-1>', '<subnet-2>'],
+  kinesisVpceSecurityGroupId: '<kinesis-vpce-sg-id>',
+  secretsManagerVpceSecurityGroupId: '<secretsmanager-vpce-sg-id>',
+
+  auroraSources: [
+    {
+      name: 'clinical',
+      endpoint: '<clinical-cluster-endpoint>',
+      port: 5432,
+      dbName: 'clinical_db',
+      user: 'dbadmin',
+      secretArn: '<clinical-secret-arn>',
+      securityGroupId: '<clinical-aurora-sg-id>',
+      tables: 'public.clinical_trials,public.trial_subjects',
+    },
+    {
+      name: 'manufacturing',
+      endpoint: '<manufacturing-cluster-endpoint>',
+      port: 5432,
+      dbName: 'manufacturing_db',
+      user: 'dbadmin',
+      secretArn: '<manufacturing-secret-arn>',
+      securityGroupId: '<manufacturing-aurora-sg-id>',
+      tables: 'public.drug_products,public.manufacturing_batches',
+    },
+  ],
+
+  s3TablesBucketName: '<your-table-bucket-name>',
+  s3TablesNamespace: 'pharma_lakehouse',
+  // ... remaining config
+};
+
 
 ```bash
 # Update cdk/lib/v2/config.ts with your environment values
