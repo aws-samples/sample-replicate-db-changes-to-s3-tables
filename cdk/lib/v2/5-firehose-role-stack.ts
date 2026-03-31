@@ -44,14 +44,15 @@ export class FirehoseRoleStack extends cdk.Stack {
       resources: ['*'],
     }));
 
-    // S3 Tables
+    // S3 Tables — scoped to the specific table bucket
+    const s3TablesBase = `arn:aws:s3tables:${CONFIG.region}:${CONFIG.account}:bucket/${CONFIG.s3TablesBucketName}`;
     role.addToPolicy(new iam.PolicyStatement({
       actions: [
         's3tables:GetTable', 's3tables:GetTableBucket', 's3tables:GetTableMetadataLocation',
         's3tables:PutTableData', 's3tables:UpdateTableMetadataLocation',
         's3tables:GetTableMaintenanceConfiguration', 's3tables:GetTableMaintenanceJobStatus',
       ],
-      resources: ['*'],
+      resources: [s3TablesBase, `${s3TablesBase}/*`],
     }));
 
     // S3 — backup bucket + S3 Tables managed storage

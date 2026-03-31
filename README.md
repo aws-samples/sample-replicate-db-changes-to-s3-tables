@@ -43,6 +43,20 @@ Run `scripts/0-setup-aurora-tables.sql`
 
 ### Step 2: Configure and deploy
 
+Create a Secrets Manager secret for each Aurora source database:
+
+```bash
+aws secretsmanager create-secret \
+  --name aurora-cdc-clinical-db-credentials \
+  --secret-string '{"username":"dbadmin","password":"<password>","host":"<clinical-cluster-endpoint>","port":5432,"dbname":"clinical_db"}'
+aws secretsmanager create-secret \
+  --name aurora-cdc-manufacturing-db-credentials \
+  --secret-string '{"username":"dbadmin","password":"<password>","host":"<manufacturing-cluster-endpoint>","port":5432,"dbname":"manufacturing_db"}'
+```
+
+Note the secret ARNs — you need them in config.ts.
+
+
 Open `cdk/lib/v2/config.ts` and update the configuration values to match your environment:
 
 ```typescript
@@ -196,6 +210,79 @@ aws secretsmanager delete-secret --secret-id aurora-cdc-manufacturing-db-credent
 - Firehose backup bucket enforces SSL and has server access logging enabled
 - All resources are tagged with a cost allocation tag for governance
 - Kinesis Data Streams provides encryption at rest by default
+- Lambda transform has reserved concurrency configured to prevent unbounded scaling
+
+## Production Hardening
+
+This solution is a reference architecture. The following recommendations should be addressed before production use.
+
+### 1. DMS Security Group Egress Restriction
+
+The DMS security group currently allows all outbound traffic (`allowAllOutbound: true`). In production, restrict egress to only the required destinations:
+
+```typescript
+const dmsSg = new ec2.SecurityGroup(this, 'DmsSg', {
+  vpc,
+  description: 'Security group for DMS replication instances',
+  allowAllOutbound: false, // Restrict outbound
+});
+
+// Aurora PostgreSQL
+dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(5432), 'Aurora PostgreSQL');
+
+// VPC endpoints for Kinesis and Secrets Manager (HTTPS)
+dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(443), 'HTTPS to VPC endpoints');
+```
+
+> **Caution:** If any required port or destination is missed, DMS tasks will fail silently. Validate connectivity with `aws dms test-connection` after applying egress restrictions.
+
+### 2. Secrets Manager Automatic Rotation
+
+Enable automatic rotation of Aurora database credentials. This requires a rotation Lambda function and Aurora configuration:
+
+```bash
+aws secretsmanager rotate-secret \
+  --secret-id aurora-cdc-clinical-db-credentials \
+  --rotation-lambda-arn <rotation-lambda-arn> \
+  --rotation-rules AutomaticallyAfterDays=30
+```
+
+See [Rotating AWS Secrets Manager secrets](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html) for setup details. Ensure the rotation Lambda has network access to the Aurora cluster and that DMS tasks handle credential refresh gracefully.
+
+### 3. Lake Formation Consumer Access Controls
+
+The pipeline grants the Firehose role write access to S3 Tables, but does not define read access for downstream consumers. In production, grant per-team, per-table permissions:
+
+```bash
+# Grant the analytics team read access to clinical tables only
+aws lakeformation grant-permissions \
+  --principal DataLakePrincipalIdentifier=arn:aws:iam::<account>:role/AnalyticsTeamRole \
+  --resource '{"Table":{"CatalogId":"<account>:s3tablescatalog/<bucket>","DatabaseName":"pharma_lakehouse","Name":"clinical_trials"}}' \
+  --permissions SELECT DESCRIBE
+
+# Grant the supply chain team read access to manufacturing tables only
+aws lakeformation grant-permissions \
+  --principal DataLakePrincipalIdentifier=arn:aws:iam::<account>:role/SupplyChainTeamRole \
+  --resource '{"Table":{"CatalogId":"<account>:s3tablescatalog/<bucket>","DatabaseName":"pharma_lakehouse","Name":"manufacturing_batches"}}' \
+  --permissions SELECT DESCRIBE
+```
+
+This ensures clinical data is not accessible to manufacturing teams and vice versa, enforcing domain-level data governance.
+
+### 4. Architecture Diagram Updates
+
+For production documentation, the architecture diagram should include:
+- VPC endpoints for Amazon Kinesis Data Streams and AWS Secrets Manager, shown outside the VPC boundary with PrivateLink connections
+- Amazon CloudWatch for centralized logging from AWS Lambda, Amazon Data Firehose, and AWS DMS
+- Standard AWS service naming throughout
+
+### 5. IAM Policy Wildcards
+
+The Firehose IAM role uses scoped wildcards for Glue Data Catalog and Lake Formation resources. These are required because:
+- `glue:GetTable` on `table/*/*` — Firehose resolves Iceberg table metadata dynamically across the S3 Tables federated catalog
+- `lakeformation:GetDataAccess` on `*` — this is an AWS API requirement; the action does not support resource-level permissions
+
+In production, consider using [IAM Access Analyzer](https://docs.aws.amazon.com/IAM/latest/UserGuide/what-is-access-analyzer.html) to validate that effective permissions match intended access patterns.
 
 ## License
 

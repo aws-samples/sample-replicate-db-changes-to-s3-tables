@@ -63,6 +63,7 @@ export const CONFIG = {
   lambdaFunctionName: 'firehose-dms-transform',
   lambdaTimeoutSeconds: 60,
   lambdaMemorySize: 256,
+  lambdaReservedConcurrency: 10,
 
   // S3 Tables
   s3TablesBucketName: '<your-s3-table-bucket-name>',

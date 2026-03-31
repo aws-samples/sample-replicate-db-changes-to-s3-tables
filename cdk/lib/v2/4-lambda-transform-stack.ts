@@ -36,6 +36,7 @@ export class LambdaTransformStack extends cdk.Stack {
       environment: {
         DATABASE_NAME: CONFIG.s3TablesNamespace,
       },
+      reservedConcurrentExecutions: CONFIG.lambdaReservedConcurrency,
     });
 
     this.functionArn = fn.functionArn;

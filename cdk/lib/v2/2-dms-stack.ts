@@ -18,8 +18,13 @@ export class DmsStack extends cdk.Stack {
     const dmsSg = new ec2.SecurityGroup(this, 'DmsSg', {
       vpc,
       description: 'Security group for DMS replication instances',
-      allowAllOutbound: true,
+      allowAllOutbound: false,
     });
+
+    // Egress: Aurora PostgreSQL
+    dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(5432), 'Aurora PostgreSQL');
+    // Egress: VPC endpoints for Kinesis and Secrets Manager (HTTPS)
+    dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(443), 'HTTPS to VPC endpoints');
 
     for (const src of CONFIG.auroraSources) {
       const auroraSg = ec2.SecurityGroup.fromSecurityGroupId(this, `AuroraSg-${src.name}`, src.securityGroupId);
