@@ -1,11 +1,11 @@
 # Real-Time CDC from Amazon Aurora to Amazon S3 Tables using AWS DMS
 
 ## Overview
-Organizations running transactional workloads on Amazon Aurora increasingly need to make operational data available for analytics without impacting production performance. Traditional approaches—such as ETL pipelines or batch exports—introduce latency, operational overhead, and require significant custom code. For teams building modern data lakes on Apache Iceberg, the challenge is even greater: CDC pipelines must correctly handle INSERT, UPDATE, and DELETE operations, maintain ACID guarantees, and manage schema evolution without data gaps.
+Organizations running transactional workloads on Amazon Aurora increasingly need to make operational data available for analytics without impacting production performance. Traditional approaches—such as ETL pipelines or batch exports—introduce latency, operational overhead, and require significant custom code. For teams building modern data lakes on Apache Iceberg, the challenge is even greater: CDC pipelines must correctly handle INSERT, UPDATE, and DELETE operations, provide ACID properties, and manage schema evolution without data gaps.
 
 Until recently, achieving this required continuously running custom Spark streaming jobs on AWS Glue or Amazon EMR, leading to high compute costs and ongoing engineering effort. Amazon Data Firehose now supports Apache Iceberg as a native destination, eliminating the need for custom code.
 
-In this post, we present a fully managed, near real-time CDC pipeline that streams changes from multiple Amazon Aurora PostgreSQL or MySQL clusters into Apache Iceberg tables in Amazon S3 using AWS DMS, Kinesis Data Streams, Lambda, and Firehose—enabling scalable, cross-domain analytics with minimal operational burden.
+In this post, we present a fully managed, near real-time CDC pipeline that streams changes from multiple Amazon Aurora PostgreSQL-Compatible Edition (Aurora PostgreSQL) or MySQL clusters into Apache Iceberg tables in Amazon S3 using AWS Database Migration Service (AWS DMS), Amazon Kinesis Data Streams, AWS Lambda, and Amazon Data Firehose—enabling scalable, cross-domain analytics with minimal operational burden.
 
 ### CDC Pipeline
 
@@ -15,9 +15,9 @@ In this post, we present a fully managed, near real-time CDC pipeline that strea
 
 The pipeline consists of six components working together:
 
-Amazon Aurora PostgreSQL — Source databases for different business domains (for example, Clinical Operations and Manufacturing). Logical replication is enabled, allowing AWS DMS to read the PostgreSQL Write-Ahead Log (WAL) and capture row-level changes without impacting transactional workloads.
+Amazon Aurora PostgreSQL-Compatible Edition (Aurora PostgreSQL) — Source databases for different business domains (for example, Clinical Operations and Manufacturing). Logical replication is enabled, allowing AWS DMS to read the PostgreSQL Write-Ahead Log (WAL) and capture row-level changes without impacting transactional workloads.
 
-AWS Database Migration Service (AWS DMS) — Dedicated replication instances ingest CDC events from each Aurora cluster and publish them to a central streaming layer. DMS securely retrieves database credentials from AWS Secrets Manager and ensures reliable change capture.
+AWS Database Migration Service (AWS DMS) — Dedicated replication instances ingest CDC events from each Aurora cluster and publish them to a central streaming layer. DMS securely retrieves database credentials from AWS Secrets Manager and enables reliable change capture.
 
 Amazon Kinesis Data Streams — A shared ingestion stream that receives CDC events from all DMS tasks. It acts as a durable, ordered buffer, decoupling upstream change capture from downstream processing while preserving event sequencing.
 
@@ -34,8 +34,8 @@ Amazon S3 Tables (Apache Iceberg) with Amazon Athena — The storage and analyti
 ### Prerequisites
 
 - Aurora PostgreSQL clusters with `rds.logical_replication = 1` enabled
-- The `dms-vpc-role` IAM role for DMS VPC management
-- AWS CDK v2, Node.js 18+, AWS CLI v2
+- The `dms-vpc-role` IAM role for AWS DMS VPC management
+- AWS Cloud Development Kit (AWS CDK) v2, Node.js 18+, AWS Command Line Interface (AWS CLI) v2
 
 ### Step 1: Create Aurora databases and tables
 
@@ -201,11 +201,11 @@ aws secretsmanager delete-secret --secret-id aurora-cdc-manufacturing-db-credent
 
 ## Security
 
-- Aurora credentials are stored in AWS Secrets Manager — DMS reads them via `PostgreSqlSettings` with a dedicated IAM role scoped to only the required secrets
+- Aurora credentials are stored in AWS Secrets Manager — DMS is configured to read them via `PostgreSqlSettings` with a dedicated IAM role scoped to only the required secrets
 - No plaintext passwords in CDK templates or CloudFormation outputs
 - DMS replication instances run in private subnets with no public access
 - DMS accesses Kinesis and Secrets Manager through VPC endpoints (no internet access required)
-- All IAM roles follow least-privilege principles
+- All IAM roles are designed to follow least-privilege principles
 - S3 Tables access is controlled through Lake Formation permissions
 - Firehose backup bucket enforces SSL and has server access logging enabled
 - All resources are tagged with a cost allocation tag for governance
