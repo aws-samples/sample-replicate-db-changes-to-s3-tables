@@ -1,3 +1,5 @@
+-- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+-- SPDX-License-Identifier: MIT-0
 -- =============================================================================
 -- 1-insert-test-data.sql
 -- Case 1: Insert initial data into all 4 tables.

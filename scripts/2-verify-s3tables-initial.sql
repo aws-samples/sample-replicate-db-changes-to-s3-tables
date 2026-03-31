@@ -1,3 +1,5 @@
+-- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+-- SPDX-License-Identifier: MIT-0
 -- =============================================================================
 -- 2-verify-s3tables-initial.sql
 -- Run in Amazon Athena after CDC propagation (~60-90 seconds).

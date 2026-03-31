@@ -1,3 +1,5 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: MIT-0
 import * as cdk from 'aws-cdk-lib';
 import * as kinesis from 'aws-cdk-lib/aws-kinesis';
 import { Construct } from 'constructs';
@@ -15,6 +17,7 @@ export class KinesisStreamStack extends cdk.Stack {
       shardCount: CONFIG.kinesisShardCount,
       retentionPeriod: cdk.Duration.hours(CONFIG.kinesisRetentionHours),
       streamMode: kinesis.StreamMode.PROVISIONED,
+      encryption: kinesis.StreamEncryption.MANAGED,
     });
 
     this.streamArn = stream.streamArn;

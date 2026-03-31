@@ -1,3 +1,5 @@
+-- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+-- SPDX-License-Identifier: MIT-0
 -- =============================================================================
 -- 0-setup-aurora-tables.sql
 -- Creates tables on TWO separate Aurora PostgreSQL clusters, each serving

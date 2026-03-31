@@ -1,3 +1,5 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: MIT-0
 import * as cdk from 'aws-cdk-lib';
 import * as dms from 'aws-cdk-lib/aws-dms';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
@@ -98,6 +100,7 @@ export class DmsStack extends cdk.Stack {
         multiAz: false,
         allocatedStorage: CONFIG.dmsAllocatedStorage,
         engineVersion: CONFIG.dmsEngineVersion,
+        kmsKeyId: 'alias/aws/dms',
       });
       replInstance.addDependency(subnetGroup);
 

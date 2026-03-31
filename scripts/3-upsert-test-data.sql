@@ -1,3 +1,5 @@
+-- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+-- SPDX-License-Identifier: MIT-0
 -- =============================================================================
 -- 3-upsert-test-data.sql
 -- Case 2: Run upsert and update operations against Aurora to demonstrate

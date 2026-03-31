@@ -1,3 +1,5 @@
+-- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+-- SPDX-License-Identifier: MIT-0
 -- =============================================================================
 -- 4-verify-upserts.sql
 -- Run in Amazon Athena after CDC propagation (~60-90 seconds after step 3).
