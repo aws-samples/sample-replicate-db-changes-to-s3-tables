@@ -23,14 +23,14 @@ export class DmsStack extends cdk.Stack {
       allowAllOutbound: false,
     });
 
-    // Egress: Aurora PostgreSQL
-    dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(5432), 'Aurora PostgreSQL');
+    // Egress: SQL Server (1433)
+    dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(1433), 'SQL Server');
     // Egress: VPC endpoints for Kinesis and Secrets Manager (HTTPS)
     dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(443), 'HTTPS to VPC endpoints');
 
-    for (const src of CONFIG.auroraSources) {
-      const auroraSg = ec2.SecurityGroup.fromSecurityGroupId(this, `AuroraSg-${src.name}`, src.securityGroupId);
-      auroraSg.addIngressRule(dmsSg, ec2.Port.tcp(src.port), `Allow DMS to access ${src.name}`);
+    for (const src of CONFIG.databaseSources) {
+      const srcSg = ec2.SecurityGroup.fromSecurityGroupId(this, `SrcSg-${src.name}`, src.securityGroupId);
+      srcSg.addIngressRule(dmsSg, ec2.Port.tcp(src.port), `Allow DMS to access ${src.name}`);
     }
 
     // Allow DMS to reach VPC endpoints for Kinesis and Secrets Manager
@@ -48,7 +48,7 @@ export class DmsStack extends cdk.Stack {
         new iam.ServicePrincipal(`dms.${CONFIG.region}.amazonaws.com`),
       ),
     });
-    const uniqueSecretArns = [...new Set(CONFIG.auroraSources.map(s => s.secretArn))];
+    const uniqueSecretArns = [...new Set(CONFIG.databaseSources.map(s => s.secretArn))];
     secretsAccessRole.addToPolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue'],
       resources: uniqueSecretArns,
@@ -88,11 +88,11 @@ export class DmsStack extends cdk.Stack {
     });
 
     // --- Per-source: replication instance, source endpoint, task ---
-    for (const src of CONFIG.auroraSources) {
+    for (const src of CONFIG.databaseSources) {
       const suffix = src.name;
 
       const replInstance = new dms.CfnReplicationInstance(this, `ReplInstance-${suffix}`, {
-        replicationInstanceIdentifier: `aurora-cdc-${suffix}`,
+        replicationInstanceIdentifier: `cdc-${suffix}`,
         replicationInstanceClass: CONFIG.dmsInstanceClass,
         replicationSubnetGroupIdentifier: subnetGroup.replicationSubnetGroupIdentifier,
         vpcSecurityGroupIds: [dmsSg.securityGroupId],
@@ -104,13 +104,13 @@ export class DmsStack extends cdk.Stack {
       });
       replInstance.addDependency(subnetGroup);
 
-      // Use PostgreSqlSettings with Secrets Manager — no plaintext credentials
+      // Use MicrosoftSqlServerSettings with Secrets Manager - no plaintext credentials
       const sourceEndpoint = new dms.CfnEndpoint(this, `Source-${suffix}`, {
-        endpointIdentifier: `aurora-source-${suffix}`,
+        endpointIdentifier: `sqlserver-source-${suffix}`,
         endpointType: 'source',
-        engineName: 'aurora-postgresql',
+        engineName: CONFIG.dmsEngineName,
         databaseName: src.dbName,
-        postgreSqlSettings: {
+        microsoftSqlServerSettings: {
           secretsManagerSecretId: src.secretArn,
           secretsManagerAccessRoleArn: secretsAccessRole.roleArn,
         },

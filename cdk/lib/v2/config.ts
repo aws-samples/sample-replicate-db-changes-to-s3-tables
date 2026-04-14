@@ -1,11 +1,10 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: MIT-0
-interface AuroraSource {
+interface DatabaseSource {
   name: string;
   endpoint: string;
   port: number;
   dbName: string;
-  user: string;
   secretArn: string;
   securityGroupId: string;
   tables: string;
@@ -24,32 +23,31 @@ export const CONFIG = {
   kinesisVpceSecurityGroupId: '<kinesis-vpce-sg-id>',
   secretsManagerVpceSecurityGroupId: '<secretsmanager-vpce-sg-id>',
 
-  // Aurora sources
-  auroraSources: [
+  // Database sources (Amazon RDS for SQL Server)
+  dmsEngineName: 'sqlserver',
+  databaseSources: [
     {
       name: 'clinical',
-      endpoint: '<clinical-cluster-endpoint>',
-      port: 5432,
+      endpoint: '<clinical-rds-endpoint>',
+      port: 1433,
       dbName: 'clinical_db',
-      user: 'dbadmin',
       secretArn: '<clinical-secret-arn>',
-      securityGroupId: '<clinical-aurora-sg-id>',
-      tables: 'public.clinical_trials,public.trial_subjects',
+      securityGroupId: '<clinical-rds-sg-id>',
+      tables: 'dbo.clinical_trials,dbo.trial_subjects',
     },
     {
       name: 'manufacturing',
-      endpoint: '<manufacturing-cluster-endpoint>',
-      port: 5432,
+      endpoint: '<manufacturing-rds-endpoint>',
+      port: 1433,
       dbName: 'manufacturing_db',
-      user: 'dbadmin',
       secretArn: '<manufacturing-secret-arn>',
-      securityGroupId: '<manufacturing-aurora-sg-id>',
-      tables: 'public.drug_products,public.manufacturing_batches',
+      securityGroupId: '<manufacturing-rds-sg-id>',
+      tables: 'dbo.drug_products,dbo.manufacturing_batches',
     },
-  ] as AuroraSource[],
+  ] as DatabaseSource[],
 
   // Kinesis
-  kinesisStreamName: 'aurora-cdc-stream',
+  kinesisStreamName: 'cdc-s3tables-stream',
   kinesisShardCount: 2,
   kinesisRetentionHours: 24,
 
@@ -57,7 +55,7 @@ export const CONFIG = {
   dmsInstanceClass: 'dms.t3.medium',
   dmsEngineVersion: '3.5.4',
   dmsAllocatedStorage: 50,
-  dmsSubnetGroupName: 'aurora-cdc-dms-subnet-group',
+  dmsSubnetGroupName: 'cdc-dms-subnet-group',
   dmsSecretsRoleName: 'dms-secrets-access-role',
   dmsKinesisRoleName: 'dms-kinesis-target-role',
 
