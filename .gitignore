@@ -29,3 +29,12 @@ Screenshots/
 walkthrough.md
 cdk/cdk.context.json
 scan-report.json
+
+# Blog drafts and internal docs (not for public repo)
+blog-replicate-db-changes-to-s3tables.md
+blog-replicate-db-changes-to-s3tables.docx
+*.docx
+internal-followup
+walkthrough.md
+~$*
+Screenshots/
