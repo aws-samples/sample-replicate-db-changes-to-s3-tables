@@ -2,7 +2,7 @@ AWS Big Data Blog
 
 March 2026  ·  Authors: TBD
 
-# Replicate Database Changes to Apache Iceberg Tables in Amazon S3 Tables Using AWS DMS and Amazon Data Firehose
+# Replicate database changes to Amazon S3 Tables using AWS DMS, Amazon Kinesis Data Streams, and Amazon Data Firehose
 
 Organizations running transactional workloads on relational databases increasingly need to make operational data available for analytics without impacting production performance. Traditional approaches-such as ETL pipelines or batch exports-introduce operational overhead, latency, and often require thousands of lines of custom code to maintain. For teams building modern data lakes on [Apache Iceberg](https://docs.aws.amazon.com/prescriptive-guidance/latest/apache-iceberg-on-aws/what-is-iceberg.html), every change data capture (CDC) pipeline must correctly handle INSERT, UPDATE, and DELETE operations, preserve ACID semantics, and manage schema evolution-all without gaps in the change stream.
 
@@ -175,10 +175,10 @@ npm install
 
 Open `cdk/lib/v2/config.ts` and update the configuration values to match your environment, including VPC IDs, subnet IDs, VPC endpoint security group IDs, Aurora source details, secret ARNs, and the S3 table bucket name.
 
-Deploy all stacks:
+Deploy all stacks except the Firehose delivery stream (which requires Lake Formation permissions to be in place first):
 
 ```bash
-npx cdk --app "npx ts-node bin/app-v2.ts" deploy --all
+npx cdk --app "npx ts-node bin/app-v2.ts" deploy CdcKinesisStream CdcDms CdcS3Tables CdcLambdaTransform CdcFirehoseRole
 ```
 
 The [AWS CDK](https://docs.aws.amazon.com/cdk/v2/guide/home.html) deploys the following stacks in dependency order:
@@ -196,16 +196,24 @@ Total deployment time is approximately 15 minutes. All resources are tagged with
 
 > **Note**: The CDK stacks use [cdk-nag](https://github.com/cdklabs/cdk-nag) with the AWS Solutions rule set to validate security best practices during synthesis. The stacks pass all checks, with documented suppressions only for architecturally required wildcards (such as `lakeformation:GetDataAccess`, which does not support resource-level permissions per the [IAM Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslakeformation.html)).
 
-### Step 4: Grant Lake Formation permissions and start replication
+### Step 4: Grant Lake Formation permissions and deploy Firehose
 
-Run the Lake Formation grants script (separate from CDK due to limited CloudFormation support for S3 Tables sub-catalogs):
+The Firehose delivery stream requires [AWS Lake Formation](https://docs.aws.amazon.com/lake-formation/latest/dg/what-is-lake-formation.html) permissions on the S3 Tables catalog before it can be created. Run the Lake Formation grants script (separate from CDK due to limited CloudFormation support for S3 Tables sub-catalogs):
 
 ```bash
 chmod +x scripts/setup-lakeformation-grants.sh
 ./scripts/setup-lakeformation-grants.sh
 ```
 
-Then test DMS connections and start the replication tasks:
+The caller must be a [Lake Formation data lake administrator](https://docs.aws.amazon.com/lake-formation/latest/dg/initial-lf-config.html). After the grants are in place, deploy the Firehose delivery stream:
+
+```bash
+npx cdk --app "npx ts-node bin/app-v2.ts" deploy CdcFirehose
+```
+
+### Step 5: Start replication
+
+Test DMS connections and start the replication tasks:
 
 ```bash
 aws dms test-connection \
@@ -215,7 +223,7 @@ aws dms start-replication-task \
   --replication-task-arn <task-arn> --start-replication-task-type start-replication
 ```
 
-### Step 5: Verify initial data load
+### Step 6: Verify initial data load
 
 Insert test data into both Aurora clusters using `scripts/1-insert-test-data.sql`, then wait one to two minutes for CDC propagation. The script inserts data into both clusters:
 
@@ -263,7 +271,7 @@ The initial results show three active trials with their drug supply readiness-en
 ![Initial join results - 3 active trials](Screenshots/06-initial-join-results.png)
 *Figure 7. Initial cross-domain join results showing 3 active trials with drug supply readiness. CT-003 is excluded because its status is recruiting.*
 
-### Step 6: Test upsert propagation
+### Step 7: Test upsert propagation
 
 Run `scripts/3-upsert-test-data.sql` against both Aurora clusters to simulate real-world operational changes. This executes 8 operations across both clusters:
 

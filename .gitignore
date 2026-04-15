@@ -2,7 +2,6 @@
 aurora-cdc-s3tables-architecture.drawio
 Blog Post Proposal Template.docx
 Blog_Proposal_Debezium_MSK_S3Tables.md
-blog-draft.md
 DEPLOYMENT_HISTORY.md
 Stream Aurora to S3Tables Proposal.docx
 
@@ -28,7 +27,5 @@ worklog.log
 worklog.json
 Screenshots/
 walkthrough.md
-blog-draft.md
-Blog-draft.md
 cdk/cdk.context.json
 scan-report.json
