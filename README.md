@@ -1,23 +1,23 @@
-# Real-Time CDC from Amazon Aurora to Amazon S3 Tables using AWS DMS
+# Replicate database changes to Amazon S3 Tables using AWS DMS, Amazon Kinesis Data Streams, and Amazon Data Firehose
 
 ## Overview
-Organizations running transactional workloads on Amazon Aurora increasingly need to make operational data available for analytics without impacting production performance. Traditional approaches—such as ETL pipelines or batch exports—introduce latency, operational overhead, and require significant custom code. For teams building modern data lakes on Apache Iceberg, the challenge is even greater: CDC pipelines must correctly handle INSERT, UPDATE, and DELETE operations, provide ACID properties, and manage schema evolution without data gaps.
+Organizations running transactional workloads on Amazon RDS or self-managed databases increasingly need to replicate operational data into analytics platforms without impacting production performance. A unified lakehouse approach using Amazon S3 Tables (managed Apache Iceberg) consolidates data from isolated database instances into a single catalog, enabling cross-domain analytics with standard SQL.
 
 Until recently, achieving this required continuously running custom Spark streaming jobs on AWS Glue or Amazon EMR, leading to high compute costs and ongoing engineering effort. Amazon Data Firehose now supports Apache Iceberg as a native destination, eliminating the need for custom code.
 
-In this post, we present a fully managed, near real-time CDC pipeline that streams changes from multiple Amazon Aurora PostgreSQL-Compatible Edition (Aurora PostgreSQL) or MySQL clusters into Apache Iceberg tables in Amazon S3 using AWS Database Migration Service (AWS DMS), Amazon Kinesis Data Streams, AWS Lambda, and Amazon Data Firehose—enabling scalable, cross-domain analytics with minimal operational burden.
+This solution provides a fully managed CDC pipeline that replicates row-level changes from relational databases into Apache Iceberg tables in Amazon S3 Tables using AWS Database Migration Service (AWS DMS), Amazon Kinesis Data Streams, AWS Lambda, and Amazon Data Firehose. The walkthrough uses Amazon RDS for SQL Server, but the architecture works with any DMS-supported source including Amazon RDS for Oracle, Amazon Aurora PostgreSQL, and self-managed databases.
 
 ### CDC Pipeline
 
-![Architecture Diagram](aurora-cdc-s3tables-architecture.png)
+![Architecture Diagram](rds-cdc-s3tables-architecture.png)
 
 ## Architecture
 
 The pipeline consists of six components working together:
 
-Amazon Aurora PostgreSQL-Compatible Edition (Aurora PostgreSQL) — Source databases for different business domains (for example, Clinical Operations and Manufacturing). Logical replication is enabled, allowing AWS DMS to read the PostgreSQL Write-Ahead Log (WAL) and capture row-level changes without impacting transactional workloads.
+Amazon RDS for SQL Server — Source databases for different business domains (for example, Clinical Operations and Manufacturing). MS-CDC is enabled, allowing AWS DMS to read the transaction log and capture row-level changes without impacting transactional workloads.
 
-AWS Database Migration Service (AWS DMS) — Dedicated replication instances ingest CDC events from each Aurora cluster and publish them to a central streaming layer. DMS securely retrieves database credentials from AWS Secrets Manager and enables reliable change capture.
+AWS Database Migration Service (AWS DMS) — Dedicated replication instances ingest CDC events from each database instance and publish them to a central streaming layer. DMS securely retrieves database credentials from AWS Secrets Manager and enables reliable change capture.
 
 Amazon Kinesis Data Streams — A shared ingestion stream that receives CDC events from all DMS tasks. It acts as a durable, ordered buffer, decoupling upstream change capture from downstream processing while preserving event sequencing.
 
@@ -33,25 +33,25 @@ Amazon S3 Tables (Apache Iceberg) with Amazon Athena — The storage and analyti
 
 ### Prerequisites
 
-- Aurora PostgreSQL clusters with `rds.logical_replication = 1` enabled
+- Amazon RDS for SQL Server instances with MS-CDC enabled
 - The `dms-vpc-role` IAM role for AWS DMS VPC management
 - AWS Cloud Development Kit (AWS CDK) v2, Node.js 18+, AWS Command Line Interface (AWS CLI) v2
 
-### Step 1: Create Aurora databases and tables
+### Step 1: Create databases and tables
 
-Run `scripts/0-setup-aurora-tables.sql`
+Run `scripts/0-setup-rds-sqlserver-tables.sql`
 
 ### Step 2: Configure and deploy
 
-Create a Secrets Manager secret for each Aurora source database:
+Create a Secrets Manager secret for each source database:
 
 ```bash
 aws secretsmanager create-secret \
-  --name aurora-cdc-clinical-db-credentials \
-  --secret-string '{"username":"dbadmin","password":"<password>","host":"<clinical-cluster-endpoint>","port":5432,"dbname":"clinical_db"}'
+  --name cdc-sqlserver-clinical-credentials \
+  --secret-string '{"username":"dbadmin","password":"<password>","host":"<clinical-rds-endpoint>","port":1433,"dbname":"clinical_db"}'
 aws secretsmanager create-secret \
-  --name aurora-cdc-manufacturing-db-credentials \
-  --secret-string '{"username":"dbadmin","password":"<password>","host":"<manufacturing-cluster-endpoint>","port":5432,"dbname":"manufacturing_db"}'
+  --name cdc-sqlserver-manufacturing-credentials \
+  --secret-string '{"username":"dbadmin","password":"<password>","host":"<manufacturing-rds-endpoint>","port":1433,"dbname":"manufacturing_db"}'
 ```
 
 Note the secret ARNs — you need them in config.ts.
@@ -69,25 +69,25 @@ export const CONFIG = {
   kinesisVpceSecurityGroupId: '<kinesis-vpce-sg-id>',
   secretsManagerVpceSecurityGroupId: '<secretsmanager-vpce-sg-id>',
 
-  auroraSources: [
+  databaseSources: [
     {
       name: 'clinical',
-      endpoint: '<clinical-cluster-endpoint>',
-      port: 5432,
+      endpoint: '<clinical-rds-endpoint>',
+      port: 1433,
       dbName: 'clinical_db',
       user: 'dbadmin',
       secretArn: '<clinical-secret-arn>',
-      securityGroupId: '<clinical-aurora-sg-id>',
+      securityGroupId: '<clinical-rds-sg-id>',
       tables: 'public.clinical_trials,public.trial_subjects',
     },
     {
       name: 'manufacturing',
-      endpoint: '<manufacturing-cluster-endpoint>',
-      port: 5432,
+      endpoint: '<manufacturing-rds-endpoint>',
+      port: 1433,
       dbName: 'manufacturing_db',
       user: 'dbadmin',
       secretArn: '<manufacturing-secret-arn>',
-      securityGroupId: '<manufacturing-aurora-sg-id>',
+      securityGroupId: '<manufacturing-rds-sg-id>',
       tables: 'public.drug_products,public.manufacturing_batches',
     },
   ],
@@ -110,7 +110,7 @@ This deploys 6 stacks in dependency order:
 | Stack | Resources |
 |-------|-----------|
 | `CdcKinesisStream` | Kinesis Data Stream (shared by all DMS tasks) |
-| `CdcDms` | DMS replication instances, Aurora source endpoints (with Secrets Manager), Kinesis target endpoint, replication tasks, IAM roles, security groups, VPC endpoint ingress rules |
+| `CdcDms` | DMS replication instances, RDS SQL Server source endpoints (Secrets Manager), Kinesis target endpoint, replication tasks, IAM roles, security groups with egress restricted to ports 1433 and 443 |
 | `CdcS3Tables` | S3 table bucket, namespace, 4 Iceberg tables with schemas |
 | `CdcLambdaTransform` | Lambda function for DMS CDC event transformation and routing |
 | `CdcFirehoseRole` | Firehose IAM role with Kinesis, S3 Tables, Glue, Lake Formation permissions |
@@ -195,13 +195,13 @@ cd cdk
 npx cdk --app "npx ts-node bin/app-v2.ts" destroy --all
 
 # Delete Secrets Manager secrets (if created manually)
-aws secretsmanager delete-secret --secret-id aurora-cdc-clinical-db-credentials --force-delete-without-recovery
-aws secretsmanager delete-secret --secret-id aurora-cdc-manufacturing-db-credentials --force-delete-without-recovery
+aws secretsmanager delete-secret --secret-id cdc-sqlserver-clinical-credentials --force-delete-without-recovery
+aws secretsmanager delete-secret --secret-id cdc-sqlserver-manufacturing-credentials --force-delete-without-recovery
 ```
 
 ## Security
 
-- Aurora credentials are stored in AWS Secrets Manager — DMS is configured to read them via `PostgreSqlSettings` with a dedicated IAM role scoped to only the required secrets
+- Database credentials are stored in AWS Secrets Manager — DMS is configured to read them via `MicrosoftSqlServerSettings` with a dedicated IAM role scoped to only the required secrets
 - No plaintext passwords in CDK templates or CloudFormation outputs
 - DMS replication instances run in private subnets with no public access
 - DMS accesses Kinesis and Secrets Manager through VPC endpoints (no internet access required)
@@ -227,8 +227,8 @@ const dmsSg = new ec2.SecurityGroup(this, 'DmsSg', {
   allowAllOutbound: false, // Restrict outbound
 });
 
-// Aurora PostgreSQL
-dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(5432), 'Aurora PostgreSQL');
+// SQL Server
+dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(1433), 'SQL Server');
 
 // VPC endpoints for Kinesis and Secrets Manager (HTTPS)
 dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(443), 'HTTPS to VPC endpoints');
@@ -238,16 +238,16 @@ dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(443), 'HTTPS t
 
 ### 2. Secrets Manager Automatic Rotation
 
-Enable automatic rotation of Aurora database credentials. This requires a rotation Lambda function and Aurora configuration:
+Enable automatic rotation of database credentials. This requires a rotation Lambda function:
 
 ```bash
 aws secretsmanager rotate-secret \
-  --secret-id aurora-cdc-clinical-db-credentials \
+  --secret-id cdc-sqlserver-clinical-credentials \
   --rotation-lambda-arn <rotation-lambda-arn> \
   --rotation-rules AutomaticallyAfterDays=30
 ```
 
-See [Rotating AWS Secrets Manager secrets](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html) for setup details. Ensure the rotation Lambda has network access to the Aurora cluster and that DMS tasks handle credential refresh gracefully.
+See [Rotating AWS Secrets Manager secrets](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html) for setup details. Ensure the rotation Lambda has network access to the database instance and that DMS tasks handle credential refresh gracefully.
 
 ### 3. Lake Formation Consumer Access Controls
 
@@ -268,21 +268,6 @@ aws lakeformation grant-permissions \
 ```
 
 This ensures clinical data is not accessible to manufacturing teams and vice versa, enforcing domain-level data governance.
-
-### 4. Architecture Diagram Updates
-
-For production documentation, the architecture diagram should include:
-- VPC endpoints for Amazon Kinesis Data Streams and AWS Secrets Manager, shown outside the VPC boundary with PrivateLink connections
-- Amazon CloudWatch for centralized logging from AWS Lambda, Amazon Data Firehose, and AWS DMS
-- Standard AWS service naming throughout
-
-### 5. IAM Policy Wildcards
-
-The Firehose IAM role uses scoped wildcards for Glue Data Catalog and Lake Formation resources. These are required because:
-- `glue:GetTable` on `table/*/*` — Firehose resolves Iceberg table metadata dynamically across the S3 Tables federated catalog
-- `lakeformation:GetDataAccess` on `*` — this is an AWS API requirement; the action does not support resource-level permissions
-
-In production, consider using [IAM Access Analyzer](https://docs.aws.amazon.com/IAM/latest/UserGuide/what-is-access-analyzer.html) to validate that effective permissions match intended access patterns.
 
 ## License
 
