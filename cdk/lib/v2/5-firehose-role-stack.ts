@@ -27,10 +27,10 @@ export class FirehoseRoleStack extends cdk.Stack {
       resources: [props.kinesisStreamArn],
     }));
 
-    // Glue Data Catalog — must include root catalog, s3tablescatalog, and wildcard paths
-    // Matches the working CloudFormation template pattern
+    // Glue Data Catalog — IAM-based access control (no Lake Formation required)
+    // See: https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html#using-s3-tables
     role.addToPolicy(new iam.PolicyStatement({
-      actions: ['glue:GetDatabase', 'glue:GetTable', 'glue:GetTableVersion', 'glue:GetTableVersions', 'glue:UpdateTable'],
+      actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables', 'glue:UpdateTable'],
       resources: [
         `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:catalog`,
         `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:catalog/s3tablescatalog`,
@@ -38,12 +38,6 @@ export class FirehoseRoleStack extends cdk.Stack {
         `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:database/*`,
         `arn:aws:glue:${CONFIG.region}:${CONFIG.account}:table/*/*`,
       ],
-    }));
-
-    // Lake Formation
-    role.addToPolicy(new iam.PolicyStatement({
-      actions: ['lakeformation:GetDataAccess'],
-      resources: ['*'],
     }));
 
     // S3 Tables — scoped to the specific table bucket
