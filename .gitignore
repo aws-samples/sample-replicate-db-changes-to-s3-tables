@@ -1,14 +1,8 @@
-# Blog/proposal docs (not for public repo)
-aurora-cdc-s3tables-architecture.drawio
-Blog Post Proposal Template.docx
-Blog_Proposal_Debezium_MSK_S3Tables.md
-DEPLOYMENT_HISTORY.md
-Stream Aurora to S3Tables Proposal.docx
-
 # CDK
 cdk/cdk.out/
 cdk/node_modules/
 cdk/test/
+cdk/cdk.context.json
 
 # Generated
 generated-diagrams/
@@ -22,20 +16,18 @@ node_modules/
 *.d.ts
 !jest.config.js
 
-# Worklog
-worklog.log
-worklog.json
-Screenshots/
-walkthrough.md
-cdk/cdk.context.json
-scan-report.json
-
 # Blog drafts and internal docs (not for public repo)
-blog-replicate-db-changes-to-s3tables.md
-blog-replicate-db-changes-to-s3tables.docx
 *.docx
-internal-followup
-walkthrough.md
+*.drawio
 ~$*
 Screenshots/
-*.drawio
+
+# Internal working files
+worklog.log
+worklog.json
+walkthrough.md
+scan-report.json
+internal-followup
+findings.md
+review-notes.md
+DEPLOYMENT_HISTORY.md

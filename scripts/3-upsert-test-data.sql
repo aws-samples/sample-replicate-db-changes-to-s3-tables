@@ -84,3 +84,7 @@ SET available_units = available_units - 5000,
     updated_at = GETDATE()
 WHERE batch_id = 'BATCH-001';
 GO
+
+-- DELETE: Subject SUB-005 withdrawn from trial CT-002
+DELETE FROM dbo.trial_subjects WHERE subject_id = 'SUB-005';
+GO

@@ -33,7 +33,10 @@ Amazon S3 Tables (Apache Iceberg) with Amazon Athena — The storage and analyti
 
 ### Prerequisites
 
-- Amazon RDS for SQL Server instances with MS-CDC enabled
+- An AWS account with the [S3 Tables integration with AWS analytics services](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html) enabled in your target region
+- Amazon RDS for SQL Server instances (**Standard** or **Enterprise** edition - Web and Express editions do not support MS-CDC) with MS-CDC enabled
+- A VPC with at least two subnets in different Availability Zones (required for DMS replication subnet groups)
+- VPC interface endpoints for Amazon Kinesis Data Streams and AWS Secrets Manager
 - The `dms-vpc-role` IAM role for AWS DMS VPC management
 - AWS Cloud Development Kit (AWS CDK) v2, Node.js 18+, AWS Command Line Interface (AWS CLI) v2
 
@@ -75,20 +78,20 @@ export const CONFIG = {
       endpoint: '<clinical-rds-endpoint>',
       port: 1433,
       dbName: 'clinical_db',
-      user: 'dbadmin',
+  
       secretArn: '<clinical-secret-arn>',
       securityGroupId: '<clinical-rds-sg-id>',
-      tables: 'public.clinical_trials,public.trial_subjects',
+      tables: 'dbo.clinical_trials,public.trial_subjects',
     },
     {
       name: 'manufacturing',
       endpoint: '<manufacturing-rds-endpoint>',
       port: 1433,
       dbName: 'manufacturing_db',
-      user: 'dbadmin',
+  
       secretArn: '<manufacturing-secret-arn>',
       securityGroupId: '<manufacturing-rds-sg-id>',
-      tables: 'public.drug_products,public.manufacturing_batches',
+      tables: 'dbo.drug_products,public.manufacturing_batches',
     },
   ],
 
@@ -102,7 +105,7 @@ export const CONFIG = {
 # Update cdk/lib/v2/config.ts with your environment values
 cd cdk
 npm install
-npx cdk --app "npx ts-node bin/app-v2.ts" deploy --all
+npx cdk deploy --all
 ```
 
 This deploys 6 stacks in dependency order:
@@ -121,7 +124,9 @@ All resources are tagged with `CostCenter: cdc-s3tables-poc` for cost allocation
 ### Step 3: Post-deployment
 
 ```bash
-# Grant Lake Formation permissions to Firehose role
+# Grant Lake Formation permissions to Firehose role (edit placeholders first)
+# Open scripts/setup-lakeformation-grants.sh and replace <your-region>,
+# <your-account-id>, and <your-s3-table-bucket-name> with your values.
 chmod +x scripts/setup-lakeformation-grants.sh
 ./scripts/setup-lakeformation-grants.sh
 
@@ -149,7 +154,7 @@ The Lambda function converts DMS CDC format:
   "metadata": {
     "record-type": "data",
     "operation": "insert",
-    "schema-name": "public",
+    "schema-name": "dbo",
     "table-name": "clinical_trials",
     "timestamp": "2026-03-18T06:30:00.000000Z"
   }
@@ -192,7 +197,7 @@ Control records (`record-type: control`) such as `create-table` events are dropp
 ```bash
 # Delete CDK stacks
 cd cdk
-npx cdk --app "npx ts-node bin/app-v2.ts" destroy --all
+npx cdk destroy --all
 
 # Delete Secrets Manager secrets (if created manually)
 aws secretsmanager delete-secret --secret-id cdc-sqlserver-clinical-credentials --force-delete-without-recovery

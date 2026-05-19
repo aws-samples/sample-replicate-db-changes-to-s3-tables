@@ -1,10 +1,15 @@
 -- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+-- NOTE: These queries assume you have selected the S3 Tables catalog
+-- (s3tablescatalog/<your-table-bucket-name>) and pharma_lakehouse database
+-- in the Athena query editor. If running programmatically, fully qualify tables as:
+-- "s3tablescatalog/<your-table-bucket-name>"."pharma_lakehouse"."<table_name>"
+
 -- SPDX-License-Identifier: MIT-0
 -- =============================================================================
 -- 2-verify-s3tables-initial.sql
 -- Run in Amazon Athena after CDC propagation (~60-90 seconds).
 -- These queries verify the initial data landed and demonstrate the cross-domain
--- join that would require federated queries across separate Aurora clusters.
+-- join that would require federated queries across separate RDS SQL Server instances.
 --
 -- Database:       pharma_lakehouse
 -- =============================================================================
@@ -29,9 +34,9 @@ FROM "pharma_lakehouse"."manufacturing_batches";
 
 -- -------------------------------------------------------
 -- Cross-domain join: Trial drug supply readiness
--- This query joins data from BOTH Aurora clusters — clinical trial enrollment
+-- This query joins data from BOTH RDS SQL Server instances — clinical trial enrollment
 -- with manufacturing batch inventory — which is impossible with a single
--- Aurora query and extremely slow via federated queries at scale.
+-- single-instance query and extremely slow via federated queries at scale.
 -- -------------------------------------------------------
 SELECT
     ct.trial_id,

@@ -1,4 +1,9 @@
 -- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+-- NOTE: These queries assume you have selected the S3 Tables catalog
+-- (s3tablescatalog/<your-table-bucket-name>) and pharma_lakehouse database
+-- in the Athena query editor. If running programmatically, fully qualify tables as:
+-- "s3tablescatalog/<your-table-bucket-name>"."pharma_lakehouse"."<table_name>"
+
 -- SPDX-License-Identifier: MIT-0
 -- =============================================================================
 -- 4-verify-upserts.sql

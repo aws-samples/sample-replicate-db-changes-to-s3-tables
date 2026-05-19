@@ -20,6 +20,10 @@
 -- clinical trial protocols, site management, and subject enrollment data.
 -- #############################################################################
 
+-- Create the database if it does not exist
+IF DB_ID('clinical_db') IS NULL CREATE DATABASE clinical_db;
+GO
+
 -- Enable MS-CDC on the database (required for DMS CDC)
 EXEC msdb.dbo.rds_cdc_enable_db 'clinical_db';
 GO
@@ -69,6 +73,10 @@ GO
 -- This instance is owned by the Manufacturing & Supply Chain team and manages
 -- drug product catalog, batch production, QA release, and inventory tracking.
 -- #############################################################################
+
+-- Create the database if it does not exist
+IF DB_ID('manufacturing_db') IS NULL CREATE DATABASE manufacturing_db;
+GO
 
 -- Enable MS-CDC on the database (required for DMS CDC)
 EXEC msdb.dbo.rds_cdc_enable_db 'manufacturing_db';
