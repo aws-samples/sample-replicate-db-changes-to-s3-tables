@@ -42,7 +42,7 @@ Amazon S3 Tables (Apache Iceberg) with Amazon Athena — The storage and analyti
 
 ### Step 1: Create databases and tables
 
-Run `scripts/0-setup-rds-sqlserver-tables.sql`
+Run `scripts/0a-setup-clinical.sql` on the clinical instance and `scripts/0b-setup-manufacturing.sql` on the manufacturing instance
 
 ### Step 2: Configure and deploy
 
