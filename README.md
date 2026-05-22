@@ -78,20 +78,18 @@ export const CONFIG = {
       endpoint: '<clinical-rds-endpoint>',
       port: 1433,
       dbName: 'clinical_db',
-  
       secretArn: '<clinical-secret-arn>',
       securityGroupId: '<clinical-rds-sg-id>',
-      tables: 'dbo.clinical_trials,public.trial_subjects',
+      tables: 'dbo.clinical_trials,dbo.trial_subjects',
     },
     {
       name: 'manufacturing',
       endpoint: '<manufacturing-rds-endpoint>',
       port: 1433,
       dbName: 'manufacturing_db',
-  
       secretArn: '<manufacturing-secret-arn>',
       securityGroupId: '<manufacturing-rds-sg-id>',
-      tables: 'dbo.drug_products,public.manufacturing_batches',
+      tables: 'dbo.drug_products,dbo.manufacturing_batches',
     },
   ],
 
@@ -105,8 +103,10 @@ export const CONFIG = {
 # Update cdk/lib/v2/config.ts with your environment values
 cd cdk
 npm install
-npx cdk deploy --all
+npx cdk deploy CdcKinesisStream CdcDms CdcS3Tables CdcLambdaTransform CdcFirehoseRole
 ```
+
+> **Note:** Deploy `CdcFirehose` separately after completing Step 3 (Lake Formation setup).
 
 This deploys 6 stacks in dependency order:
 
@@ -121,14 +121,33 @@ This deploys 6 stacks in dependency order:
 
 All resources are tagged with `CostCenter: cdc-s3tables-poc` for cost allocation tracking.
 
-### Step 3: Post-deployment
+### Step 3: Enable S3 Tables integration with Lake Formation
+
+> **Important:** This step must be completed BEFORE deploying the `CdcFirehose` stack.
+> The S3 Tables federated catalog requires Lake Formation resource registration
+> for Firehose to access tables through the Glue Data Catalog.
 
 ```bash
-# Grant Lake Formation permissions to Firehose role (edit placeholders first)
-# Open scripts/setup-lakeformation-grants.sh and replace <your-region>,
+# Edit scripts/setup-lakeformation-grants.sh and replace <your-region>,
 # <your-account-id>, and <your-s3-table-bucket-name> with your values.
 chmod +x scripts/setup-lakeformation-grants.sh
 ./scripts/setup-lakeformation-grants.sh
+```
+
+This script performs two actions:
+1. **Registers S3 Tables with Lake Formation** (`register-resource --with-federation`) — one-time per-region setup that enables the federated catalog
+2. **Grants Lake Formation permissions** to the Firehose role on the database and tables
+
+**Prerequisites:**
+- You must be a [Lake Formation admin](https://docs.aws.amazon.com/lake-formation/latest/dg/getting-started-setup.html#create-data-lake-admin)
+- The `S3TablesRoleForLakeFormation` service role must exist (created automatically when you first enable S3 Tables integration via the [Lake Formation console](https://docs.aws.amazon.com/lake-formation/latest/dg/enable-s3-tables-catalog-integration.html))
+- Data Lake Settings must use empty `CreateDatabaseDefaultPermissions` and `CreateTableDefaultPermissions` (not the legacy `IAM_ALLOWED_PRINCIPALS` defaults)
+
+### Step 4: Deploy Firehose and start replication
+
+```bash
+# Deploy the Firehose delivery stream (requires Step 3 to be complete)
+npx cdk deploy CdcFirehose
 
 # Test DMS endpoint connections
 aws dms test-connection --replication-instance-arn <instance-arn> --endpoint-arn <endpoint-arn>

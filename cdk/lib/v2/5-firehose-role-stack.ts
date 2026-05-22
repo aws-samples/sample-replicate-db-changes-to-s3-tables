@@ -27,7 +27,7 @@ export class FirehoseRoleStack extends cdk.Stack {
       resources: [props.kinesisStreamArn],
     }));
 
-    // Glue Data Catalog — IAM-based access control (no Lake Formation required)
+    // Glue Data Catalog — access to S3 Tables federated catalog
     // See: https://docs.aws.amazon.com/firehose/latest/dev/controlling-access.html#using-s3-tables
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables', 'glue:UpdateTable'],
@@ -40,20 +40,25 @@ export class FirehoseRoleStack extends cdk.Stack {
       ],
     }));
 
+    // Lake Formation — required for S3 Tables federated catalog credential vending
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['lakeformation:GetDataAccess'],
+      resources: ['*'],
+    }));
+
     // S3 Tables — scoped to the specific table bucket
     const s3TablesBase = `arn:aws:s3tables:${CONFIG.region}:${CONFIG.account}:bucket/${CONFIG.s3TablesBucketName}`;
     role.addToPolicy(new iam.PolicyStatement({
       actions: [
-        's3tables:GetTable', 's3tables:GetTableBucket', 's3tables:GetTableMetadataLocation',
-        's3tables:PutTableData', 's3tables:UpdateTableMetadataLocation',
-        's3tables:GetTableMaintenanceConfiguration', 's3tables:GetTableMaintenanceJobStatus',
+        's3tables:GetTable', 's3tables:GetTableBucket', 's3tables:GetTableData',
+        's3tables:GetTableMetadataLocation', 's3tables:UpdateTableMetadataLocation',
       ],
       resources: [s3TablesBase, `${s3TablesBase}/*`],
     }));
 
-    // S3 — backup bucket + S3 Tables managed storage
+    // S3 — backup bucket
     role.addToPolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject', 's3:ListBucket', 's3:GetBucketLocation'],
+      actions: ['s3:AbortMultipartUpload', 's3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:ListBucketMultipartUploads', 's3:PutObject'],
       resources: [
         `arn:aws:s3:::${CONFIG.firehoseBackupBucket}`,
         `arn:aws:s3:::${CONFIG.firehoseBackupBucket}/*`,
