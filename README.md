@@ -1,77 +1,66 @@
 # Replicate database changes to Amazon S3 Tables using AWS DMS, Amazon Kinesis Data Streams, and Amazon Data Firehose
 
+This repository contains the companion code for the AWS Big Data Blog post of the same name.
+
 ## Overview
-Organizations running transactional workloads on Amazon RDS or self-managed databases increasingly need to replicate operational data into analytics platforms without impacting production performance. A unified lakehouse approach using Amazon S3 Tables (managed Apache Iceberg) consolidates data from isolated database instances into a single catalog, enabling cross-domain analytics with standard SQL.
 
-Until recently, achieving this required continuously running custom Spark streaming jobs on AWS Glue or Amazon EMR, leading to high compute costs and ongoing engineering effort. Amazon Data Firehose now supports Apache Iceberg as a native destination, eliminating the need for custom code.
+A fully managed CDC pipeline that replicates row-level changes from relational databases into Apache Iceberg tables in Amazon S3 Tables. The pipeline uses AWS DMS, Amazon Kinesis Data Streams, AWS Lambda, and Amazon Data Firehose - no custom streaming code required.
 
-This solution provides a fully managed CDC pipeline that replicates row-level changes from relational databases into Apache Iceberg tables in Amazon S3 Tables using AWS Database Migration Service (AWS DMS), Amazon Kinesis Data Streams, AWS Lambda, and Amazon Data Firehose. The walkthrough uses Amazon RDS for SQL Server, but the architecture works with any DMS-supported source including Amazon RDS for Oracle, Amazon Aurora PostgreSQL, and self-managed databases.
-
-### CDC Pipeline
+The walkthrough uses Amazon RDS for SQL Server, but the architecture works with any DMS-supported source (Oracle, MySQL, PostgreSQL, self-managed databases).
 
 ![Architecture Diagram](rds-cdc-s3tables-architecture.png)
 
-## Architecture
+## How it works
 
-The pipeline consists of six components working together:
+1. **RDS for SQL Server** captures row-level changes using MS-CDC
+2. **AWS DMS** reads the change stream and publishes events to a shared Kinesis data stream
+3. **Amazon Data Firehose** consumes from Kinesis and invokes a Lambda transform
+4. **AWS Lambda** maps DMS CDC format to Iceberg-compatible records with routing metadata (destination table + operation type)
+5. **Firehose** writes transformed records to Apache Iceberg tables in S3 Tables
+6. **AWS Glue Data Catalog + Lake Formation** manage metadata and federated catalog access
+7. **Amazon Athena** (or Redshift, SageMaker Unified Studio) queries across all domains
 
-Amazon RDS for SQL Server — Source databases for different business domains (for example, Clinical Operations and Manufacturing). MS-CDC is enabled, allowing AWS DMS to read the transaction log and capture row-level changes without impacting transactional workloads.
+A single Lambda function routes CDC events from multiple source tables through one Firehose delivery stream, eliminating per-table infrastructure.
 
-AWS Database Migration Service (AWS DMS) — Dedicated replication instances ingest CDC events from each database instance and publish them to a central streaming layer. DMS securely retrieves database credentials from AWS Secrets Manager and enables reliable change capture.
+## Prerequisites
 
-Amazon Kinesis Data Streams — A shared ingestion stream that receives CDC events from all DMS tasks. It acts as a durable, ordered buffer, decoupling upstream change capture from downstream processing while preserving event sequencing.
-
-AWS Lambda (Transformation Layer) — Invoked by Amazon Data Firehose to process incoming records. It transforms DMS CDC events into Apache Iceberg-compatible format by extracting payloads, mapping operation types (insert, update, delete), filtering control records, and enriching each record with routing metadata.
-
-Amazon Data Firehose — Fully managed delivery service that consumes data from Kinesis Data Streams, applies Lambda-based transformations, and writes records into Apache Iceberg tables. It also handles failed record delivery to an S3 backup bucket for durability and troubleshooting.
-
-Access Governance (AWS Lake Formation + AWS Glue Data Catalog) — Provides centralized governance and metadata management. Lake Formation enforces fine-grained access control, while the Glue Data Catalog maintains table definitions and schema metadata for the Iceberg tables.
-
-Amazon S3 Tables (Apache Iceberg) with Amazon Athena — The storage and analytics layer. Data is written into Iceberg tables within a unified namespace (for example, pharma_lakehouse), supporting ACID transactions, schema evolution, and row-level operations. Amazon Athena enables direct querying for cross-domain analytics.
+- AWS account with [S3 Tables integration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html) enabled
+- Amazon RDS for SQL Server (**Standard** or **Enterprise** edition - Express/Web do not support MS-CDC)
+- VPC with at least two subnets in different AZs
+- VPC interface endpoints for Kinesis Data Streams and Secrets Manager
+- The `dms-vpc-role` IAM role
+- AWS CDK v2, Node.js 18+, AWS CLI v2
 
 ## Deployment
 
-### Prerequisites
-
-- An AWS account with the [S3 Tables integration with AWS analytics services](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html) enabled in your target region
-- Amazon RDS for SQL Server instances (**Standard** or **Enterprise** edition - Web and Express editions do not support MS-CDC) with MS-CDC enabled
-- A VPC with at least two subnets in different Availability Zones (required for DMS replication subnet groups)
-- VPC interface endpoints for Amazon Kinesis Data Streams and AWS Secrets Manager
-- The `dms-vpc-role` IAM role for AWS DMS VPC management
-- AWS Cloud Development Kit (AWS CDK) v2, Node.js 18+, AWS Command Line Interface (AWS CLI) v2
-
 ### Step 1: Create databases and tables
 
-Run `scripts/0a-setup-clinical.sql` on the clinical instance and `scripts/0b-setup-manufacturing.sql` on the manufacturing instance
+Run `scripts/0a-setup-clinical.sql` on the clinical instance and `scripts/0b-setup-manufacturing.sql` on the manufacturing instance. The scripts create the databases if they don't exist, enable MS-CDC, and create the tables.
 
 ### Step 2: Configure and deploy
 
-Create a Secrets Manager secret for each source database:
+Create Secrets Manager secrets for each database:
 
 ```bash
 aws secretsmanager create-secret \
   --name cdc-sqlserver-clinical-credentials \
   --secret-string '{"username":"dbadmin","password":"<password>","host":"<clinical-rds-endpoint>","port":1433,"dbname":"clinical_db"}'
+
 aws secretsmanager create-secret \
   --name cdc-sqlserver-manufacturing-credentials \
   --secret-string '{"username":"dbadmin","password":"<password>","host":"<manufacturing-rds-endpoint>","port":1433,"dbname":"manufacturing_db"}'
 ```
 
-Note the secret ARNs — you need them in config.ts.
-
-
-Open `cdk/lib/v2/config.ts` and update the configuration values to match your environment:
+Update `cdk/lib/v2/config.ts` with your environment values:
 
 ```typescript
 export const CONFIG = {
   account: '<your-account-id>',
   region: '<your-region>',
-
   vpcId: '<your-vpc-id>',
   subnetIds: ['<subnet-1>', '<subnet-2>'],
   kinesisVpceSecurityGroupId: '<kinesis-vpce-sg-id>',
   secretsManagerVpceSecurityGroupId: '<secretsmanager-vpce-sg-id>',
-
   databaseSources: [
     {
       name: 'clinical',
@@ -92,40 +81,32 @@ export const CONFIG = {
       tables: 'dbo.drug_products,dbo.manufacturing_batches',
     },
   ],
-
   s3TablesBucketName: '<your-table-bucket-name>',
   s3TablesNamespace: 'pharma_lakehouse',
   // ... remaining config
 };
+```
 
+Deploy all stacks except Firehose (which requires Lake Formation setup first):
 
 ```bash
-# Update cdk/lib/v2/config.ts with your environment values
 cd cdk
 npm install
 npx cdk deploy CdcKinesisStream CdcDms CdcS3Tables CdcLambdaTransform CdcFirehoseRole
 ```
 
-> **Note:** Deploy `CdcFirehose` separately after completing Step 3 (Lake Formation setup).
-
-This deploys 6 stacks in dependency order:
-
-| Stack | Resources |
-|-------|-----------|
-| `CdcKinesisStream` | Kinesis Data Stream (shared by all DMS tasks) |
-| `CdcDms` | DMS replication instances, RDS SQL Server source endpoints (Secrets Manager), Kinesis target endpoint, replication tasks, IAM roles, security groups with egress restricted to ports 1433 and 443 |
-| `CdcS3Tables` | S3 table bucket, namespace, 4 Iceberg tables with schemas |
-| `CdcLambdaTransform` | Lambda function for DMS CDC event transformation and routing |
-| `CdcFirehoseRole` | Firehose IAM role with Kinesis, S3 Tables, Glue, Lake Formation permissions |
-| `CdcFirehose` | Firehose delivery stream (Kinesis source → Lambda transform → Iceberg destination), backup S3 bucket |
-
-All resources are tagged with `CostCenter: cdc-s3tables-poc` for cost allocation tracking.
+| Stack | What it creates |
+|-------|-----------------|
+| `CdcKinesisStream` | Kinesis data stream with encryption at rest |
+| `CdcDms` | DMS replication instances, source/target endpoints, replication tasks, security groups |
+| `CdcS3Tables` | S3 table bucket, namespace, 4 Iceberg tables |
+| `CdcLambdaTransform` | Lambda function for CDC transformation and routing |
+| `CdcFirehoseRole` | IAM role with Kinesis, S3 Tables, Glue, Lake Formation permissions |
+| `CdcFirehose` | Firehose delivery stream with Iceberg destination, backup S3 bucket |
 
 ### Step 3: Enable S3 Tables integration with Lake Formation
 
-> **Important:** This step must be completed BEFORE deploying the `CdcFirehose` stack.
-> The S3 Tables federated catalog requires Lake Formation resource registration
-> for Firehose to access tables through the Glue Data Catalog.
+This step must be completed **before** deploying `CdcFirehose`. The S3 Tables federated catalog requires Lake Formation registration for Firehose to access tables through the Glue Data Catalog.
 
 ```bash
 # Edit scripts/setup-lakeformation-grants.sh and replace <your-region>,
@@ -134,165 +115,67 @@ chmod +x scripts/setup-lakeformation-grants.sh
 ./scripts/setup-lakeformation-grants.sh
 ```
 
-This script performs two actions:
-1. **Registers S3 Tables with Lake Formation** (`register-resource --with-federation`) — one-time per-region setup that enables the federated catalog
-2. **Grants Lake Formation permissions** to the Firehose role on the database and tables
+The script:
+1. Registers S3 Tables with Lake Formation (`register-resource --with-federation`)
+2. Grants the Firehose role access to the S3 Tables catalog database and tables
 
-**Prerequisites:**
-- You must be a [Lake Formation admin](https://docs.aws.amazon.com/lake-formation/latest/dg/getting-started-setup.html#create-data-lake-admin)
-- The `S3TablesRoleForLakeFormation` service role must exist (created automatically when you first enable S3 Tables integration via the [Lake Formation console](https://docs.aws.amazon.com/lake-formation/latest/dg/enable-s3-tables-catalog-integration.html))
-- Data Lake Settings must use empty `CreateDatabaseDefaultPermissions` and `CreateTableDefaultPermissions` (not the legacy `IAM_ALLOWED_PRINCIPALS` defaults)
+You must be a [Lake Formation administrator](https://docs.aws.amazon.com/lake-formation/latest/dg/getting-started-setup.html#create-data-lake-admin) to run this.
 
 ### Step 4: Deploy Firehose and start replication
 
 ```bash
-# Deploy the Firehose delivery stream (requires Step 3 to be complete)
 npx cdk deploy CdcFirehose
 
-# Test DMS endpoint connections
-aws dms test-connection --replication-instance-arn <instance-arn> --endpoint-arn <endpoint-arn>
+# Test connections
+aws dms test-connection --replication-instance-arn <arn> --endpoint-arn <arn>
 
-# Start replication tasks
-aws dms start-replication-task --replication-task-arn <task-arn> --start-replication-task-type start-replication
+# Start replication
+aws dms start-replication-task --replication-task-arn <arn> --start-replication-task-type start-replication
 ```
 
-## How It Works
+## DMS event transformation
 
-### DMS Event Transformation
-
-The Lambda function converts DMS CDC format:
+The Lambda converts DMS CDC format into Firehose Iceberg format:
 
 ```json
-{
-  "data": {
-    "trial_id": "CT-001",
-    "trial_name": "MONARCH-3 Phase III",
-    "status": "active",
-    "therapeutic_area": "oncology"
-  },
-  "metadata": {
-    "record-type": "data",
-    "operation": "insert",
-    "schema-name": "dbo",
-    "table-name": "clinical_trials",
-    "timestamp": "2026-03-18T06:30:00.000000Z"
-  }
-}
+// DMS output
+{"data": {"trial_id": "CT-001", ...}, "metadata": {"operation": "insert", "schema-name": "dbo", "table-name": "clinical_trials"}}
+
+// Lambda output (Firehose Iceberg format)
+{"data": {"trial_id": "CT-001", ...}, "metadata": {"otfMetadata": {"destinationDatabaseName": "pharma_lakehouse", "destinationTableName": "clinical_trials", "operation": "insert"}}}
 ```
 
-Into a flattened record with routing metadata:
+| DMS operation | Firehose operation |
+|---------------|-------------------|
+| `load` | `insert` |
+| `insert` | `insert` |
+| `update` | `update` |
+| `delete` | `delete` |
 
-```json
-{
-  "data": {
-    "trial_id": "CT-001",
-    "trial_name": "MONARCH-3 Phase III",
-    "status": "active",
-    "therapeutic_area": "oncology"
-  },
-  "metadata": {
-    "otfMetadata": {
-      "destinationDatabaseName": "pharma_lakehouse",
-      "destinationTableName": "clinical_trials",
-      "operation": "insert"
-    }
-  }
-}
-```
-
-### Operation Mapping
-
-| DMS Operation | Meaning | Firehose Operation |
-|---------------|---------|-------------------|
-| `load` | Full-load (initial snapshot) | `insert` |
-| `insert` | New row | `insert` |
-| `update` | Row modified | `update` |
-| `delete` | Row removed | `delete` |
-
-Control records (`record-type: control`) such as `create-table` events are dropped by the Lambda function.
+Control records (`record-type: control`) are dropped.
 
 ## Cleanup
 
 ```bash
-# Delete CDK stacks
 cd cdk
 npx cdk destroy --all
 
-# Delete Secrets Manager secrets (if created manually)
 aws secretsmanager delete-secret --secret-id cdc-sqlserver-clinical-credentials --force-delete-without-recovery
 aws secretsmanager delete-secret --secret-id cdc-sqlserver-manufacturing-credentials --force-delete-without-recovery
 ```
 
 ## Security
 
-- Database credentials are stored in AWS Secrets Manager — DMS is configured to read them via `MicrosoftSqlServerSettings` with a dedicated IAM role scoped to only the required secrets
-- No plaintext passwords in CDK templates or CloudFormation outputs
-- DMS replication instances run in private subnets with no public access
-- DMS accesses Kinesis and Secrets Manager through VPC endpoints (no internet access required)
-- All IAM roles are designed to follow least-privilege principles
-- S3 Tables access is controlled through Lake Formation permissions
-- Firehose backup bucket enforces SSL and has server access logging enabled
-- All resources are tagged with a cost allocation tag for governance
-- Kinesis Data Streams provides encryption at rest by default
-- Lambda transform has reserved concurrency configured to prevent unbounded scaling
+See the blog post for detailed security considerations. Key points:
 
-## Production Hardening
-
-This solution is a reference architecture. The following recommendations should be addressed before production use.
-
-### 1. DMS Security Group Egress Restriction
-
-The DMS security group currently allows all outbound traffic (`allowAllOutbound: true`). In production, restrict egress to only the required destinations:
-
-```typescript
-const dmsSg = new ec2.SecurityGroup(this, 'DmsSg', {
-  vpc,
-  description: 'Security group for DMS replication instances',
-  allowAllOutbound: false, // Restrict outbound
-});
-
-// SQL Server
-dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(1433), 'SQL Server');
-
-// VPC endpoints for Kinesis and Secrets Manager (HTTPS)
-dmsSg.addEgressRule(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(443), 'HTTPS to VPC endpoints');
-```
-
-> **Caution:** If any required port or destination is missed, DMS tasks will fail silently. Validate connectivity with `aws dms test-connection` after applying egress restrictions.
-
-### 2. Secrets Manager Automatic Rotation
-
-Enable automatic rotation of database credentials. This requires a rotation Lambda function:
-
-```bash
-aws secretsmanager rotate-secret \
-  --secret-id cdc-sqlserver-clinical-credentials \
-  --rotation-lambda-arn <rotation-lambda-arn> \
-  --rotation-rules AutomaticallyAfterDays=30
-```
-
-See [Rotating AWS Secrets Manager secrets](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotating-secrets.html) for setup details. Ensure the rotation Lambda has network access to the database instance and that DMS tasks handle credential refresh gracefully.
-
-### 3. Lake Formation Consumer Access Controls
-
-The pipeline grants the Firehose role write access to S3 Tables, but does not define read access for downstream consumers. In production, grant per-team, per-table permissions:
-
-```bash
-# Grant the analytics team read access to clinical tables only
-aws lakeformation grant-permissions \
-  --principal DataLakePrincipalIdentifier=arn:aws:iam::<account>:role/AnalyticsTeamRole \
-  --resource '{"Table":{"CatalogId":"<account>:s3tablescatalog/<bucket>","DatabaseName":"pharma_lakehouse","Name":"clinical_trials"}}' \
-  --permissions SELECT DESCRIBE
-
-# Grant the supply chain team read access to manufacturing tables only
-aws lakeformation grant-permissions \
-  --principal DataLakePrincipalIdentifier=arn:aws:iam::<account>:role/SupplyChainTeamRole \
-  --resource '{"Table":{"CatalogId":"<account>:s3tablescatalog/<bucket>","DatabaseName":"pharma_lakehouse","Name":"manufacturing_batches"}}' \
-  --permissions SELECT DESCRIBE
-```
-
-This ensures clinical data is not accessible to manufacturing teams and vice versa, enforcing domain-level data governance.
+- Database credentials stored in Secrets Manager (no plaintext in templates)
+- DMS runs in private subnets, accesses Kinesis/Secrets Manager via VPC endpoints
+- DMS security group egress restricted to ports 1433 and 443
+- S3 Tables access controlled through Lake Formation
+- Firehose backup bucket enforces SSL, encryption, versioning, Block Public Access
+- Lambda has reserved concurrency to prevent unbounded scaling
+- All resources tagged for cost allocation
 
 ## License
 
-This library is licensed under the MIT-0 License. See the [LICENSE](LICENSE) file.
+MIT-0. See [LICENSE](LICENSE).
